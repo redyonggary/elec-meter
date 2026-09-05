@@ -1,0 +1,35 @@
+{
+    "name": "elec-meter",
+    "version": "3.0.0",
+    "private": true,
+    "type": "module",
+    "engines": {
+        "node": ">=22"
+    },
+    "description": "전기 사용량 기록 · 계산기 (한국전력 주택용 저압)",
+    "scripts": {
+        "dev": "vite",
+        "build": "node scripts/check-imports.mjs && vite build && node scripts/bundle-single.mjs",
+        "start": "node server.mjs",
+        "up": "docker compose up -d --build",
+        "down": "docker compose down",
+        "logs": "docker compose logs -f",
+        "test": "node scripts/check-imports.mjs && node test.mjs",
+        "test:api": "node test-data-api.mjs",
+        "test:server": "node test-server.mjs",
+        "test:stores": "node test-stores.mjs",
+        "test:all": "npm test && npm run test:api && npm run test:server && npm run test:stores",
+        "format": "prettier --write .",
+        "format:check": "prettier --check ."
+    },
+    "dependencies": {
+        "pinia": "^3.0.0",
+        "vue": "^3.5.0",
+        "vue-router": "^4.5.0"
+    },
+    "devDependencies": {
+        "@vitejs/plugin-vue": "^6.0.0",
+        "prettier": "^3.9.6",
+        "vite": "^7.0.0"
+    }
+}

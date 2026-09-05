@@ -1,0 +1,599 @@
+/**
+ * 도메인 계산 — 검침 기간, 계절 분할, 사용량 추정, 요금, 전망, 기록 분석.
+ *
+ * DOM 도 저장소도 모릅니다. 전부 입력만 보고 답을 내므로 브라우저 없이
+ * 그대로 실행해 검증할 수 있습니다. 요금 규칙을 손볼 때는 이 파일과
+ * config.js 만 보면 됩니다.
+ */
+import { CONFIG } from "./config.js";
+import { DAY_MS, HOUR_MS, pad } from "./util.js";
+
+/* ============================================================
+ * 검침 기간
+ *   "2026-09" = 2026년 9월분 = 8/15 00:00 ~ 9/15 00:00
+ * ============================================================ */
+export const Period = {
+    /**
+     * 측정 일시가 속하는 검침월 키.
+     * 8/20 은 9월분입니다 — 검침일(15일) 이후는 다음 달 청구분이기 때문입니다.
+     */
+    keyOf(date) {
+        let y = date.getFullYear();
+        let m = date.getMonth();
+        if (date.getDate() >= CONFIG.meterDay) {
+            m++;
+            if (m > 11) {
+                m = 0;
+                y++;
+            }
+        }
+        return `${y}-${pad(m + 1)}`;
+    },
+
+    /**
+     * 키 → { start, end }. end 는 미포함(다음 기간의 시작).
+     * 키가 "마감하는 달"을 가리키므로 시작은 한 달 앞(m - 2)입니다.
+     */
+    of(key) {
+        const [y, m] = key.split("-").map(Number);
+        return {
+            start: new Date(y, m - 2, CONFIG.meterDay, 0, 0, 0),
+            end: new Date(y, m - 1, CONFIG.meterDay, 0, 0, 0),
+        };
+    },
+
+    /** n 개월 앞뒤로 이동한 키 */
+    shift(key, n) {
+        const [y, m] = key.split("-").map(Number);
+        const d = new Date(y, m - 1 + n, 1);
+        return `${d.getFullYear()}-${pad(d.getMonth() + 1)}`;
+    },
+
+    /* "2026년 9월분". 앞의 0 을 떼는 것은 이 말이 표에만 쓰이는 것이 아니라
+       "…09월분에 속합니다" 처럼 문장 안에도 들어가기 때문입니다 —
+       한국어로 달을 부를 때 0 을 붙이지 않습니다. */
+    label(key) {
+        const [y, m] = key.split("-");
+        return `${y}년 ${Number(m)}월분`;
+    },
+
+    /**
+     * 검침이 끝난 달인가.
+     *
+     * 마감된 달을 건드릴 때 한 번 확인을 받는 데 씁니다. 고지서가 이미
+     * 나왔거나 나올 참이라, 지금 와서 고치면 실제 청구와 어긋납니다.
+     * 다만 마감 직후에 마지막 지침을 채워 넣는 일도 있어 막지는 않습니다.
+     */
+    isClosed(key, now) {
+        return now >= this.of(key).end;
+    },
+
+    /**
+     * 마감된 달을 건드릴 때 앞에 붙이는 한 줄. 끝나지 않았으면 빈 문자열.
+     *
+     * 입력·삭제·초기화가 저마다 같은 문장을 지어내고 있었습니다. 한 곳에서
+     * 만들지 않으면 언제고 화면마다 다른 말을 하게 됩니다.
+     */
+    closedNotice(key, now) {
+        return this.isClosed(key, now)
+            ? `${this.label(key)}은 검침이 끝난 달입니다.`
+            : "";
+    },
+};
+
+/* ============================================================
+ * 계절 분할
+ *   검침 기간이 하계와 일반에 걸치면 경계에서 잘라 구간으로 나눕니다.
+ * ============================================================ */
+export const Season = {
+    isSummerMonth(monthIndex) {
+        return CONFIG.summerMonths.includes(monthIndex + 1);
+    },
+
+    /**
+     * 하계가 시작·종료되는 시각들.
+     * 검침 기간이 연말을 넘어갈 수 있어 앞뒤 1년씩 넉넉히 만들어 둡니다.
+     */
+    boundaries(fromYear, toYear) {
+        const first = Math.min(...CONFIG.summerMonths);
+        const last = Math.max(...CONFIG.summerMonths);
+        const out = [];
+        for (let y = fromYear - 1; y <= toYear + 1; y++) {
+            out.push(new Date(y, first - 1, 1, 0, 0, 0)); // 하계 시작
+            out.push(new Date(y, last, 1, 0, 0, 0)); // 하계 종료
+        }
+        return out;
+    },
+
+    /**
+     * [start, end) 를 계절 경계에서 잘라 구간 배열로.
+     * 경계가 없으면 통째로 한 구간이므로 결과는 항상 1개 이상입니다.
+     */
+    split(start, end) {
+        const inner = this.boundaries(start.getFullYear(), end.getFullYear())
+            .filter((b) => b > start && b < end)
+            .sort((a, b) => a - b);
+
+        const points = [start, ...inner, end];
+        const segs = [];
+        for (let i = 0; i < points.length - 1; i++) {
+            segs.push({
+                from: points[i],
+                to: points[i + 1],
+                summer: this.isSummerMonth(points[i].getMonth()),
+                days: (points[i + 1] - points[i]) / DAY_MS,
+                kwh: 0,
+            });
+        }
+        return segs;
+    },
+};
+
+/* ============================================================
+ * 사용량 추정
+ *   측정 기록 사이는 선형 보간. 마지막 기록 이후는 주어진 속도로 외삽.
+ * ============================================================ */
+export const Usage = {
+    /**
+     * "그 시각의 계량기 지침은 얼마였나" 를 답하는 함수를 만듭니다.
+     *
+     * 기록과 기록 사이는 그 구간을 일정한 속도로 썼다고 보고 선형 보간합니다.
+     * 기간 시작점은 전월 지침(base)으로 고정해 두므로 기록이 하나만 있어도 됩니다.
+     *
+     * @param rate 마지막 기록 이후에 적용할 사용 속도(kW).
+     *             null 이면 외삽하지 않고 마지막 값을 유지합니다(현재까지 집계).
+     *             값을 주면 마감 시점까지 밀어 봅니다(예측).
+     */
+    interpolator(base, readings, period, rate = null) {
+        const pts = [{ t: period.start.getTime(), v: base }].concat(
+            readings.map((r) => ({ t: new Date(r.t).getTime(), v: r.v })),
+        );
+        const last = pts[pts.length - 1];
+
+        return (ms) => {
+            if (ms <= pts[0].t) return pts[0].v;
+            if (ms >= last.t) {
+                return rate == null
+                    ? last.v
+                    : last.v + (rate * (ms - last.t)) / HOUR_MS;
+            }
+            for (let i = 1; i < pts.length; i++) {
+                if (ms <= pts[i].t) {
+                    const a = pts[i - 1],
+                        b = pts[i];
+                    return a.v + ((b.v - a.v) * (ms - a.t)) / (b.t - a.t);
+                }
+            }
+            return last.v;
+        };
+    },
+
+    /**
+     * 요금 계산에 쓸, 계절 구간마다 채운 사용량.
+     *
+     * 지침을 먼저 정수로 끊습니다. 한전은 계량기의 정수 지침만 보기 때문입니다 —
+     * 계량기가 5138.1 을 가리켜도 고지서의 "당월 지침" 은 5138 입니다.
+     * 소수를 그대로 빼면 5138.1 − 4768.3 = 369.8 → 369 kWh 가 되어
+     * 고지서의 370 kWh 와 어긋나고, 그만큼 요금도 틀어집니다.
+     *
+     * 소수까지 필요한 곳(측정 기록 표의 구간 사용량·평균 전력)은
+     * interpolator 를 직접 써서 끊기 전 값을 봅니다.
+     */
+    segments(base, readings, period, rate = null) {
+        const whole = readings.map((r) => ({ ...r, v: Math.floor(r.v) }));
+        const segs = Season.split(period.start, period.end);
+        const at = this.interpolator(Math.floor(base), whole, period, rate);
+        for (const s of segs) {
+            s.kwh = Math.max(0, at(s.to.getTime()) - at(s.from.getTime()));
+        }
+        return segs;
+    },
+};
+
+/* ============================================================
+ * 요금 계산
+ * ============================================================ */
+export const Bill = {
+    tiersFor(summer) {
+        return summer ? CONFIG.tiers.summer : CONFIG.tiers.normal;
+    },
+
+    /** 사용량이 속하는 누진 단계 (0·1·2 — 화면에는 +1 해서 1~3단계로 보입니다) */
+    stageOf(kwh, tier) {
+        if (kwh <= tier[0]) return 0;
+        if (kwh <= tier[1]) return 1;
+        return 2;
+    },
+
+    /**
+     * 명세서에 찍을 단계별 내역 [{ stage, qty, rate, amount }].
+     * 요금 합계도 이 내역을 더해서 냅니다 — 화면에 보이는 줄과
+     * 실제 청구액이 어긋날 일이 없도록 계산 경로를 하나로 둡니다.
+     */
+    energyRows(kwh, tier) {
+        const R = CONFIG.unitRate;
+        const raw = [];
+        if (kwh <= tier[0]) {
+            raw.push([1, kwh, R[0]]);
+        } else {
+            raw.push([1, tier[0], R[0]]);
+            if (kwh <= tier[1]) {
+                raw.push([2, kwh - tier[0], R[1]]);
+            } else {
+                raw.push([2, tier[1] - tier[0], R[1]]);
+                raw.push([3, kwh - tier[1], R[2]]);
+            }
+        }
+        return raw.map(([stage, qty, rate]) => ({
+            stage,
+            qty,
+            rate,
+            amount: qty * rate,
+        }));
+    },
+
+    /**
+     * 구간 배열 → 청구 명세.
+     *
+     * 검침 기간이 하계와 일반에 걸치면 한전은 기본요금과 누진 상한을
+     * 각 계절의 일수 비율로 나눠 적용합니다. 그래서 구간마다 weight 를
+     * 곱한 상한으로 따로 계산한 뒤 합칩니다.
+     */
+    calc(segs) {
+        const totalDays = segs.reduce((a, s) => a + s.days, 0);
+        const rawTotal = segs.reduce((a, s) => a + s.kwh, 0);
+        const kwh = Math.floor(rawTotal); // 청구는 정수 kWh 로 끊습니다
+        // 구간별 사용량도 같은 비율로 줄여야 구간 합이 청구 kWh 와 맞습니다.
+        const scale = rawTotal > 0 ? kwh / rawTotal : 0;
+
+        let baseFee = 0;
+        let energyFee = 0;
+
+        const detail = segs.map((s) => {
+            const weight = s.days / totalDays;
+            const tier = this.tiersFor(s.summer).map((v) => v * weight);
+            const k = s.kwh * scale;
+            const stage = this.stageOf(k, tier);
+            const base = CONFIG.baseFee[stage] * weight;
+            const rows = this.energyRows(k, tier);
+            const energy = rows.reduce((a, r) => a + r.amount, 0);
+
+            baseFee += base;
+            energyFee += energy;
+            return {
+                ...s,
+                kwh: k,
+                tier,
+                stage,
+                baseFee: base,
+                energyFee: energy,
+                rows,
+            };
+        });
+
+        const climate = kwh * CONFIG.climate;
+        const fuelAdj = kwh * CONFIG.fuelAdj;
+        const subtotal = baseFee + energyFee + climate + fuelAdj;
+        // 한전 고지서의 끝수 처리 — 부가세는 반올림, 기금과 전기요금은 10원 미만 절사
+        const vat = Math.round(subtotal * CONFIG.vatRate);
+        const fund = Math.floor((subtotal * CONFIG.fundRate) / 10) * 10;
+        const elecTotal = Math.floor((subtotal + vat + fund) / 10) * 10;
+
+        /* TV수신료는 전기요금이 아니라 한전이 대신 걷어 주는 몫입니다.
+           부가세도 기금도 붙지 않고 절사 대상도 아니라서, 전기요금을
+           다 끝낸 뒤에 그대로 더합니다. 순서를 지켜야 고지서와 맞습니다. */
+        const tvFee = CONFIG.tvFee;
+        const total = elecTotal + tvFee;
+
+        /* 계절이 섞이면 단계가 구간마다 다릅니다.
+           화면에는 하나만 보여야 하므로 사용량이 가장 많은 구간을 대표로 씁니다. */
+        const main = detail.reduce((a, b) => (a.kwh >= b.kwh ? a : b));
+
+        return {
+            kwh,
+            rawTotal,
+            totalDays,
+            detail,
+            mixed: detail.length > 1,
+            baseFee,
+            energyFee,
+            climate,
+            fuelAdj,
+            subtotal,
+            vat,
+            fund,
+            elecTotal, // 전기요금만 — TV수신료 앞까지
+            tvFee,
+            total, // 실제 청구금액 (전기요금 + TV수신료)
+            stage: main.stage,
+            mainSummer: main.summer, // 대표 구간이 어느 계절인지 — 화면 표시에 씁니다
+            headroom: main.stage < 2 ? main.tier[main.stage] - main.kwh : null,
+        };
+    },
+};
+
+/* ============================================================
+ * 전망 — 지금 속도가 이어지면 무슨 일이 일어나는가
+ *
+ * 누진 상한은 계절 일수로 안분되므로 "총 사용량 몇 kWh 에서 넘는가" 를
+ * 손으로 풀기 어렵습니다. 근사식을 따로 세우면 Bill.calc 과 답이 갈라지므로,
+ * 검증된 Bill.calc 을 그대로 두고 사용 속도 축에서 이분 탐색해 되묻습니다.
+ * 요금 규칙이 바뀌어도 이쪽은 손댈 것이 없다는 것이 이 방식의 값어치입니다.
+ * 한 번에 수십 회 계산하지만 구간이 두어 개뿐이라 체감되지 않습니다.
+ *
+ * 층은 셋입니다.
+ *   of()              화면이 그대로 쓸 한 벌 (근거·속도까지 포함)
+ *   project()         한 속도에 대한 수치 (한도·남은 양·닿는 시각)
+ *   maxRateForStage() 탐색의 핵심 — 단계를 지킬 수 있는 최대 속도
+ * ============================================================ */
+export const Outlook = {
+    BISECT: 40,
+    TOP_STAGE: CONFIG.baseFee.length - 1,
+
+    /**
+     * 이 단계로 기간을 마치기 위해 앞으로 낼 수 있는 최대 속도(kW).
+     * 0 이면 지금 멈춰도 이미 넘은 상태, null 이면 최고 단계라 따질 것이 없음.
+     */
+    maxRateForStage(base, readings, period, stage) {
+        if (stage >= this.TOP_STAGE) return null;
+
+        const stageOf = (r) =>
+            Bill.calc(Usage.segments(base, readings, period, r)).stage;
+
+        /*
+         * 지금 멈춰도 이미 넘은 상태 — 0 을 돌려줍니다.
+         *
+         * 앱은 여기 stage 로 늘 bill.stage(= stageOf(null))를 넘기고,
+         * 외삽 속도 0 은 "마지막 값 유지" 와 같은 결과라 stageOf(0) 도 같은
+         * 값이 됩니다. 그래서 이 줄은 앱에서 걸리지 않습니다 — test.mjs 가
+         * 그 두 값이 같다는 것을 지킵니다.
+         *
+         * 그래도 지웁니다가 아니라 남깁니다. 이 함수는 stage 를 인자로 받는
+         * 범용 함수이고, 부르는 쪽이 다른 단계를 물어 오면(예: "1단계로
+         * 마치려면?") 그때는 참이 됩니다.
+         */
+        if (stageOf(0) > stage) return 0;
+
+        let lo = 0;
+        let hi = 1; // kW — 넘는 지점까지 넓혀 갑니다
+        while (hi < 1000 && stageOf(hi) <= stage) hi *= 2;
+        if (hi >= 1000) return null; // 사실상 제한 없음
+
+        for (let i = 0; i < this.BISECT; i++) {
+            const mid = (lo + hi) / 2;
+            if (stageOf(mid) <= stage) lo = mid;
+            else hi = mid;
+        }
+        return lo;
+    },
+
+    /** 그 속도로 갈 때의 마감 예상 총 사용량(kWh). 한도선의 높이가 됩니다. */
+    totalAt(base, readings, period, rate) {
+        return Bill.calc(Usage.segments(base, readings, period, rate)).rawTotal;
+    },
+
+    /**
+     * 화면에 쓸 전망 한 벌.
+     *
+     * 예측 근거(basis)와 속도까지 함께 담아, 경고·마감 예측·그래프가
+     * 같은 수를 같은 근거로 말하게 합니다. 조립을 화면 쪽에서 하면
+     * 일부만 채워진 객체가 만들어질 수 있어 여기서 끝냅니다.
+     *
+     * 기간이 끝났거나 · 예측할 기록이 모자라면 null.
+     * 최고 단계는 null 이 아닙니다 — 지킬 선만 없을 뿐 전망은 여전히
+     * 뜻이 있습니다(topStage 로 표시하고 단계에 매인 값만 비웁니다).
+     * 그 밖에 부분적으로 채워진 값은 절대 돌려주지 않습니다.
+     */
+    of(base, readings, period, scenarios, used, stage, from, now) {
+        if (now >= period.end) return null;
+
+        const pick = Analyze.pickScenario(scenarios);
+        if (!pick) return null;
+
+        const [basis, rate] = pick;
+        const projected = this.project(
+            base,
+            readings,
+            period,
+            rate,
+            used,
+            stage,
+            from,
+        );
+        if (!projected) return null;
+
+        return { ...projected, basis, rate, perDay: rate * 24 };
+    },
+
+    /**
+     * 이 속도가 이어진다고 볼 때의 전망 — 화면 세 곳(경고·예측·그래프)이
+     * 모두 이 하나를 씁니다. 각자 계산하면 같은 질문에 다른 답이 나옵니다.
+     *
+     *   limit   현재 단계로 마칠 수 있는 최대 총 사용량 (그래프의 한도선)
+     *   remain  거기까지 남은 양
+     *   at      그 지점에 닿는 시각 (마감 뒤면 null)
+     *
+     * 기준 시점은 마지막 기록입니다. 화면의 다른 숫자들과 같은 시점을 봐야
+     * "현재 사용량" 과 "남은 양" 이 서로 어긋나지 않습니다.
+     */
+    project(base, readings, period, rate, used, stage, from) {
+        const maxRate = this.maxRateForStage(base, readings, period, stage);
+
+        /*
+         * 최고 단계에 닿으면 "지킬 선" 은 없어지지만 전망이 없어지지는 않습니다.
+         *
+         * 예전에는 여기서 통째로 null 을 냈습니다. 그러자 최고 단계에 들어선
+         * 순간 그래프의 예상선도, 마감 예측 카드도, 경고도 한꺼번에 사라졌습니다
+         * — 요금이 가장 크게 뛴 바로 그때 화면이 가장 조용해졌습니다.
+         *
+         * 단계에 매인 값(limit·remain·at·perDayAllowed)만 비우고, 단계와
+         * 무관한 것(이대로 가면 얼마나 쓰는가)은 그대로 돌려줍니다.
+         */
+        const top = maxRate == null;
+        const limit = top
+            ? null
+            : this.totalAt(base, readings, period, maxRate);
+        const remain = top ? null : limit - used;
+
+        let at = null;
+        let daysLeft = null;
+        if (!top && remain > 0 && rate > 0) {
+            const hours = remain / rate;
+            const t = new Date(from.getTime() + hours * HOUR_MS);
+            if (t <= period.end) {
+                at = t;
+                daysLeft = hours / 24;
+            }
+        } else if (!top && remain <= 0) {
+            daysLeft = 0;
+        }
+        return {
+            topStage: top,
+            maxRate,
+            perDayAllowed: top ? null : maxRate * 24,
+            limit,
+            remain,
+            at,
+            daysLeft,
+        };
+    },
+};
+
+/* ============================================================
+ * 분석 — 기록 표 · 월별 요약 · 예측 속도와 그 속도로 낸 예상 지침
+ * ============================================================ */
+export const Analyze = {
+    /**
+     * 기록마다 직전 대비 증가량·경과 시간·평균 전력을 덧붙입니다.
+     * 첫 기록은 비교 대상이 없어 증가량 관련 값이 모두 비어 있습니다.
+     */
+    rows(base, readings) {
+        return readings.map((r, i) => {
+            const row = { ...r, used: base == null ? null : r.v - base };
+            if (i === 0) return row;
+
+            const prev = readings[i - 1];
+            const ms = new Date(r.t) - new Date(prev.t);
+            const h = ms / HOUR_MS;
+
+            row.delta = r.v - prev.v;
+            row.elapsed = ms;
+            row.power = h > 0 ? row.delta / h : null; // kW
+            row.perDay = h > 0 ? (row.delta / h) * 24 : null; // kWh/일
+            return row;
+        });
+    },
+
+    /**
+     * 지침이 줄어든 지점의 개수. 계량기는 되돌아가지 않으므로
+     * 하나라도 있으면 입력이 잘못됐다는 뜻입니다.
+     */
+    backwardCount(base, readings) {
+        let prev = base;
+        let n = 0;
+        for (const r of readings) {
+            if (prev != null && r.v < prev) n++;
+            prev = r.v;
+        }
+        return n;
+    },
+
+    /** 기간 시작부터 ms 시점까지 쓴 양(kWh). 지난달 같은 시점과 견줄 때 씁니다. */
+    usedAt(base, readings, period, ms) {
+        if (base == null) return null;
+        return Math.max(
+            0,
+            Usage.interpolator(base, readings, period)(ms) - base,
+        );
+    },
+
+    /**
+     * 한 달치 요약 — 월별 이력 표에 쓰입니다.
+     * closed 는 검침이 끝난 달인지 (진행 중이면 값이 더 늘어납니다).
+     */
+    summary(key, month, now) {
+        const period = Period.of(key);
+        const readings = month.rec
+            .slice()
+            .sort((a, b) => new Date(a.t) - new Date(b.t));
+        const last = readings[readings.length - 1];
+        if (month.base == null || !last) return null;
+
+        const bill = Bill.calc(Usage.segments(month.base, readings, period));
+        const hours = Math.max(0, (new Date(last.t) - period.start) / HOUR_MS);
+
+        return {
+            key,
+            period,
+            bill,
+            used: last.v - month.base,
+            perDay: hours > 0 ? ((last.v - month.base) / hours) * 24 : null,
+            closed: now >= period.end,
+            count: readings.length,
+        };
+    },
+
+    /**
+     * 마감 예측에 쓸 사용 속도 후보 [이름, kW].
+     * 기간 전체 평균과 최근 추세를 함께 보여 주면
+     * "요즘 많이 썼다" 같은 변화를 사용자가 스스로 판단할 수 있습니다.
+     */
+    scenarios(readings, period, used) {
+        const last = readings[readings.length - 1];
+        if (!last) return [];
+
+        const out = [];
+        const elapsedH = (new Date(last.t) - period.start) / HOUR_MS;
+        if (elapsedH > 0) out.push(["기간 평균", used / elapsedH]);
+
+        /** n 개 전 기록부터 마지막까지의 평균 속도. 기록이 모자라면 null. */
+        const rateBack = (n) => {
+            const prev = readings[readings.length - 1 - n];
+            if (!prev) return null;
+            const h = (new Date(last.t) - new Date(prev.t)) / HOUR_MS;
+            return h > 0 ? (last.v - prev.v) / h : null;
+        };
+
+        for (const [name, n] of [
+            ["최근 구간", 1],
+            ["최근 3구간", 3],
+        ]) {
+            const r = rateBack(n);
+            if (r != null) out.push([name, r]);
+        }
+        return out;
+    },
+
+    /**
+     * 후보 중 실제로 쓸 속도 하나 → [이름, kW]. 없으면 null.
+     *
+     * 마감 예측·경고·그래프가 이 하나를 나눠 쓰고, 입력칸에 미리 채우는
+     * 예상 지침도 같은 것을 씁니다. 각자 고르게 두면 화면이 같은 질문에
+     * 서로 다른 답을 하게 됩니다.
+     */
+    pickScenario(scenarios) {
+        return (
+            scenarios.find(([name]) => name === CONFIG.forecastBasis) ||
+            scenarios[0] ||
+            null
+        );
+    },
+
+    /**
+     * 그 시각의 예상 지침(kWh). 마지막 기록에서 주어진 속도로 민 값입니다.
+     *
+     * 계량기를 보러 가기 전에 입력칸을 미리 채워 두는 데 씁니다. 마지막 값을
+     * 그대로 두는 것보다 실제에 가까워서 고칠 자릿수가 줄어듭니다.
+     *
+     * 근거가 없으면 null 을 돌려줍니다 — 부르는 쪽이 마지막 값으로 물러섭니다.
+     * 어설픈 값을 만들어 내느니 예전 방식이 낫습니다.
+     */
+    readingAt(readings, rate, at) {
+        const last = readings[readings.length - 1];
+        if (!last || rate == null || !(rate >= 0)) return null;
+
+        const h = (at - new Date(last.t)) / HOUR_MS;
+        if (h <= 0) return last.v; // 지난 시각이면 밀어 볼 것이 없습니다
+        return last.v + rate * h;
+    },
+};

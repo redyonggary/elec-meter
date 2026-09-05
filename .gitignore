@@ -1,0 +1,88 @@
+# =========================
+# 이 프로젝트의 기록 — 가장 중요한 줄
+# =========================
+
+# 실제 검침 기록과 그 백업입니다. 코드가 아니라 개인 데이터라 올리지 않습니다.
+# 프라이빗 저장소라도 마찬가지입니다 — 한 번 이력에 들어가면 지우기가 번거롭고,
+# 나중에 공개로 돌리거나 남에게 보여줄 일이 생기면 그때는 늦습니다.
+#
+# 이 폴더 없이 내려받아도 됩니다. 첫 저장 때 서버가 만듭니다
+# (scripts/data-api.mjs 의 saveAtomic).
+data/
+
+# =========================
+# 빌드 산출물 — src/ 에서 언제든 다시 만들어집니다 (npm run build)
+# =========================
+
+dist/
+elec-meter.html
+
+# =========================
+# 의존성
+# =========================
+
+node_modules/
+.npm
+.node_repl_history
+
+# =========================
+# 운영체제
+# 맥·윈도(부트캠프·패러렐즈)·리눅스에서 모두 열어 보므로 셋 다 남겨 둡니다
+# =========================
+
+# macOS
+.DS_Store
+.AppleDouble
+.LSOverride
+Icon
+._*
+.Spotlight-V100
+.Trashes
+
+# Windows
+Thumbs.db
+ehthumbs.db
+Desktop.ini
+$RECYCLE.BIN/
+*.lnk
+
+# Linux / Unix
+*~
+.fuse_hidden*
+.directory
+.Trash-*
+.nfs*
+
+# =========================
+# 로그
+# =========================
+
+logs
+*.log
+npm-debug.log*
+
+# =========================
+# 환경변수
+# 지금은 compose.yaml 이 값을 넘기지만, .env 를 쓰게 되더라도 새어 나가지 않도록
+# =========================
+
+.env
+.env.local
+.env.*.local
+*.local
+
+# =========================
+# 편집기·도구의 개인 설정
+# =========================
+
+# Claude Code 의 이 맥에서만 쓰는 허용 목록입니다. 함께 쓸 설정은
+# settings.json 쪽이라, .local 만 빼면 각자의 것이 서로 덮이지 않습니다.
+# (위의 *.local 은 이름이 .local 로 끝나는 것만 잡아 여기까지 못 옵니다)
+.claude/settings.local.json
+
+.vscode/*
+!.vscode/extensions.json
+.idea/
+*.sw?
+*.swo
+*.swn
