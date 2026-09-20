@@ -176,6 +176,18 @@ export const Usage = {
      * 소수를 그대로 빼면 5138.1 − 4768.3 = 369.8 → 369 kWh 가 되어
      * 고지서의 370 kWh 와 어긋나고, 그만큼 요금도 틀어집니다.
      *
+     * 총 사용량을 구간의 "일수 비율" 로 나눕니다. 기록의 실제 시각대로 나누지
+     * 않습니다 — 우리 기록이 더 정확한데도 그렇습니다.
+     *
+     * 한전은 검침을 한 달에 한 번만 하므로 8월 후반에 몰아 썼는지 알 방법이
+     * 없고, 그래서 시행세칙 제62조④·제63조① 이 "중간검침을 하지 않고 일수비례로
+     * 안분" 하라고 정해 두었습니다. 실측대로 나누면 더운 8월분이 상위 단계로
+     * 올라가 고지서보다 비싸집니다 — 2026년 9월분에서 7,470원 차이였습니다.
+     *
+     * 안분 비율은 검침기간 전체의 일수(예: 하계 17일 / 기타 14일)입니다.
+     * 며칠이 지났는지와 무관합니다. 고지서가 그렇게 계산되므로, 달 중간에
+     * 보는 "지금까지 기준 요금" 도 같은 비율이어야 마감까지 값이 튀지 않습니다.
+     *
      * 소수까지 필요한 곳(측정 기록 표의 구간 사용량·평균 전력)은
      * interpolator 를 직접 써서 끊기 전 값을 봅니다.
      */
@@ -183,8 +195,13 @@ export const Usage = {
         const whole = readings.map((r) => ({ ...r, v: Math.floor(r.v) }));
         const segs = Season.split(period.start, period.end);
         const at = this.interpolator(Math.floor(base), whole, period, rate);
+        const total = Math.max(
+            0,
+            at(period.end.getTime()) - at(period.start.getTime()),
+        );
+        const days = segs.reduce((a, s) => a + s.days, 0);
         for (const s of segs) {
-            s.kwh = Math.max(0, at(s.to.getTime()) - at(s.from.getTime()));
+            s.kwh = (total * s.days) / days;
         }
         return segs;
     },
@@ -238,6 +255,17 @@ export const Bill = {
      * 검침 기간이 하계와 일반에 걸치면 한전은 기본요금과 누진 상한을
      * 각 계절의 일수 비율로 나눠 적용합니다. 그래서 구간마다 weight 를
      * 곱한 상한으로 따로 계산한 뒤 합칩니다.
+     *
+     * 나눈 상한은 정수 kWh 로 반올림합니다(아래 tier). 시행세칙 제62조⑤2가 가
+     * "조정후의 단계별 요금적용전력량 = 별표1의 단계별 요금적용전력량 ×
+     * (일수계산 대상일수 / 월력일수)" 라고만 정하고 끝수는 말하지 않는데,
+     * 약관 제7조① 이 "계산단위 미만의 끝수는 계산단위 이하 첫째자리에서
+     * 반올림" 하고 사용전력량의 계산단위를 1kWh 로 못박고 있습니다.
+     *
+     * 20원짜리 차이로 보이지만 생략할 수 없습니다. 2026년 9월분에서
+     * 300×17/31 = 164.5161 을 그대로 두면 72,010원, 165 로 반올림하면
+     * 한전ON 과 같은 71,990원이 나왔습니다. 계절이 걸치지 않는 달은
+     * weight 가 1 이고 상한(300·450·200·400)이 이미 정수라 이 줄이 닿지 않습니다.
      */
     calc(segs) {
         const totalDays = segs.reduce((a, s) => a + s.days, 0);
@@ -251,7 +279,9 @@ export const Bill = {
 
         const detail = segs.map((s) => {
             const weight = s.days / totalDays;
-            const tier = this.tiersFor(s.summer).map((v) => v * weight);
+            const tier = this.tiersFor(s.summer).map((v) =>
+                Math.round(v * weight),
+            );
             const k = s.kwh * scale;
             const stage = this.stageOf(k, tier);
             const base = CONFIG.baseFee[stage] * weight;
