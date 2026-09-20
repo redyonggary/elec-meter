@@ -319,6 +319,33 @@ export const Bill = {
            화면에는 하나만 보여야 하므로 사용량이 가장 많은 구간을 대표로 씁니다. */
         const main = detail.reduce((a, b) => (a.kwh >= b.kwh ? a : b));
 
+        /*
+         * 다음 단계까지 앞으로 더 쓸 수 있는 양 — 총 사용량 기준입니다.
+         *
+         * 대표 구간의 여유(상한 − 그 구간 사용량)를 그대로 쓰면 안 됩니다.
+         * 사용량은 일수 비율로 나뉘므로, 총 10 kWh 를 더 써도 대표 구간에는
+         * 그중 weight 만큼만(예: 17/31 = 5.5 kWh) 들어갑니다. 구간 안의 여유를
+         * 그대로 내놓으면 실제로 쓸 수 있는 양보다 적게 말하게 됩니다 —
+         * 2026년 9월분에서 39.7 kWh 라고 했지만 참값은 72.4 kWh 였습니다.
+         *
+         * weight 로 나누면 총량으로 돌아옵니다. 대표 구간이 상한에 닿는 총
+         * 사용량은 상한/weight 이고, 거기서 지금 사용량을 뺀 값입니다.
+         * 계절이 섞이지 않은 달은 weight 가 1 이라 예전과 같습니다.
+         *
+         * Outlook.project 의 remain 과 같은 것을 가리킵니다. 그쪽은 Bill.calc 을
+         * 이분 탐색해 얻고 이쪽은 곧바로 풉니다. 청구 kWh 를 정수로 끊기 때문에
+         * 둘은 1 kWh 안쪽에서 어긋날 수 있습니다 — 이쪽은 끊긴 정수에서,
+         * 저쪽은 끊기 전 값에서 재기 때문입니다. 한 화면에 같이 나오는 일이
+         * 없어서 그대로 둡니다. 그보다 크게 벌어지면 둘 중 하나가 틀린
+         * 것이므로 test.mjs 가 지킵니다.
+         *
+         * 화면은 전망이 있으면 remain 을, 없으면(마감된 달) 이 값을 씁니다.
+         */
+        const headroom =
+            main.stage < 2
+                ? ((main.tier[main.stage] - main.kwh) * totalDays) / main.days
+                : null;
+
         return {
             kwh,
             rawTotal,
@@ -337,7 +364,7 @@ export const Bill = {
             total, // 실제 청구금액 (전기요금 + TV수신료)
             stage: main.stage,
             mainSummer: main.summer, // 대표 구간이 어느 계절인지 — 화면 표시에 씁니다
-            headroom: main.stage < 2 ? main.tier[main.stage] - main.kwh : null,
+            headroom, // 다음 단계까지 남은 총 사용량 (최고 단계면 null)
         };
     },
 };

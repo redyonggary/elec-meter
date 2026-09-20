@@ -27,7 +27,8 @@ const headNote =
 const footNote =
     `하계(${CONFIG.summerMonths.join("~")}월) 누진 ${t.summer.join("/")} kWh · ` +
     `그 외 ${t.normal.join("/")} kWh. ` +
-    "검침기간이 두 계절에 걸치면 일수 비례로 기본요금과 누진 상한을 나눠 계산합니다. " +
+    "검침기간이 두 계절에 걸치면 사용량·기본요금·누진 상한을 모두 일수 비례로 " +
+    "나눠 계산하고, 나눈 상한은 정수 kWh 로 반올림합니다. " +
     `단가 — 기본 ${CONFIG.baseFee.join("/")}원, 전력량 ${CONFIG.unitRate.join("/")}원, ` +
     `기후환경 ${CONFIG.climate}원, 연료비조정 ${CONFIG.fuelAdj}원, ` +
     `부가세 ${CONFIG.vatRate * 100}%, 전력기반기금 ${CONFIG.fundRate * 100}%.` +

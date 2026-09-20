@@ -450,6 +450,72 @@ t(
     +(proj.maxRate * 24).toFixed(6),
 );
 
+/*
+ * bill.headroom 과 전망의 remain 은 같은 질문에 답합니다 — "다음 단계까지
+ * 얼마나 더 쓸 수 있나". 화면은 마감된 달에서만 headroom 으로 물러서므로
+ * 둘이 크게 어긋나면 달이 끝나는 순간 남은 양이 튀어 보입니다.
+ *
+ * 예전에는 headroom 이 대표 구간 안의 여유(상한 − 그 구간 사용량)였습니다.
+ * 사용량은 일수 비율로 나뉘므로 그 값은 총량으로 치면 weight 배만큼
+ * 작습니다 — 2026년 9월분에서 39.7 과 72.4 였습니다. 그래서 값이 아니라
+ * 두 값의 관계를 검사합니다. 어느 쪽 계산이 바뀌어도 여기서 걸립니다.
+ */
+for (const [label, key, b0, v, days] of [
+    ["계절이 섞인 달 · 1단계", "2026-09", 5138.1, 5290, [2026, 7, 25, 12]],
+    ["계절이 섞인 달 · 2단계", "2026-09", 5138.1, 5460, [2026, 7, 25, 12]],
+    ["한 계절뿐인 달", "2026-08", 1000, 1150, [2026, 6, 20, 9]],
+]) {
+    const per = Period.of(key);
+    const rs = [{ id: "h", t: new Date(...days).toISOString(), v }];
+    const bill = Bill.calc(Usage.segments(b0, rs, per));
+    const pj = Outlook.project(
+        b0,
+        rs,
+        per,
+        1.0,
+        v - b0,
+        bill.stage,
+        new Date(...days),
+    );
+    t(
+        `${label} — headroom 과 remain 이 1 kWh 안쪽`,
+        Math.abs(bill.headroom - pj.remain) < 1,
+        true,
+    );
+}
+
+/* 계절이 섞이지 않으면 총량과 구간이 같으므로 상한에서 바로 빼면 됩니다.
+   섞인 달의 값이 이 관계를 무너뜨리지 않는지 함께 봅니다. */
+{
+    const per = Period.of("2026-08");
+    const rs = [
+        { id: "s", t: new Date(2026, 6, 20, 9).toISOString(), v: 1150 },
+    ];
+    const bill = Bill.calc(Usage.segments(1000, rs, per));
+    t(
+        "한 계절뿐인 달 — headroom = 상한 − 사용량",
+        +bill.headroom.toFixed(6),
+        +(bill.detail[0].tier[bill.stage] - bill.detail[0].kwh).toFixed(6),
+    );
+}
+
+/* 총 사용량이 headroom 만큼 늘면 대표 구간이 정확히 상한에 닿아야 합니다.
+   이것이 "총량 기준" 이라는 말의 뜻입니다 — 구간 기준이면 여기서 어긋납니다. */
+{
+    const per = Period.of("2026-09");
+    const rs = [
+        { id: "r", t: new Date(2026, 7, 25, 12).toISOString(), v: 5460 },
+    ];
+    const bill = Bill.calc(Usage.segments(5138.1, rs, per));
+    const main = bill.detail.reduce((a, b) => (a.kwh >= b.kwh ? a : b));
+    const at = (bill.kwh + bill.headroom) * (main.days / bill.totalDays);
+    t(
+        "계절이 섞인 달 — 그만큼 더 쓰면 대표 구간이 상한에 닿는다",
+        +at.toFixed(6),
+        main.tier[main.stage],
+    );
+}
+
 t(
     "아주 느리면 마감까지 안 닿는다",
     Outlook.project(

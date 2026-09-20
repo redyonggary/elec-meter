@@ -80,8 +80,9 @@ const alerts = computed(() => {
         );
     }
 
-    /* 남은 양은 전망에서 가져옵니다. bill.headroom 은 주구간만 보므로
-       계절이 섞인 달에서는 그래프의 한도선과 다른 값을 말하게 됩니다. */
+    /* 남은 양은 전망에서 가져옵니다. bill.headroom 은 마감된 달처럼 전망이
+       없을 때만 쓰는 대비책입니다 — 둘은 같은 것을 가리키고 1 kWh 안쪽에서만
+       어긋납니다(calc.js 의 headroom 주석 참고). */
     const room = out ? out.remain : bill && bill.headroom;
     const near =
         out && out.daysLeft != null
