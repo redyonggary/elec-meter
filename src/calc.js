@@ -210,6 +210,18 @@ export const Usage = {
 /* ============================================================
  * 요금 계산
  * ============================================================ */
+
+/**
+ * 원 미만 절사.
+ *
+ * 곧바로 Math.floor 하면 부동소수 찌꺼기에 1원을 잃습니다. 120 원짜리만
+ * 127 kWh 를 나눠 더하면 15,240 이어야 하는데 15,239.999999999998 로
+ * 들어오는 식입니다 — 2026년 9월분 일수 비율에서 실제로 다섯 군데 걸렸습니다.
+ * 소수 여섯째 자리에서 먼저 정리한 뒤 버립니다. 원 단위 요금에 그보다
+ * 가는 끝수가 의미를 가질 일은 없습니다.
+ */
+const floorWon = (v) => Math.floor(Math.round(v * 1e6) / 1e6);
+
 export const Bill = {
     tiersFor(summer) {
         return summer ? CONFIG.tiers.summer : CONFIG.tiers.normal;
@@ -274,8 +286,9 @@ export const Bill = {
         // 구간별 사용량도 같은 비율로 줄여야 구간 합이 청구 kWh 와 맞습니다.
         const scale = rawTotal > 0 ? kwh / rawTotal : 0;
 
-        let baseFee = 0;
-        let energyFee = 0;
+        /* 구간별 금액은 원 미만까지 그대로 더합니다. 절사는 다 더한 뒤 한 번만. */
+        let baseRaw = 0;
+        let energyRaw = 0;
 
         const detail = segs.map((s) => {
             const weight = s.days / totalDays;
@@ -288,8 +301,8 @@ export const Bill = {
             const rows = this.energyRows(k, tier);
             const energy = rows.reduce((a, r) => a + r.amount, 0);
 
-            baseFee += base;
-            energyFee += energy;
+            baseRaw += base;
+            energyRaw += energy;
             return {
                 ...s,
                 kwh: k,
@@ -301,13 +314,32 @@ export const Bill = {
             };
         });
 
+        /*
+         * 고지서의 끝수 처리. 2026년 9월분 상세고지서로 항목마다 확인했습니다.
+         *
+         *   기본요금·전력량요금  구간을 다 더한 뒤 원 미만 절사
+         *   전기요금계          절사된 항목의 정수 합
+         *   부가가치세          원 미만 반올림
+         *   전력산업기반기금     10원 미만 절사
+         *   원단위절사          합계의 10원 미만을 버린 몫 (0 ~ −9)
+         *
+         * 고지서는 전력량요금 56,995.80 을 56,995 로, 전기요금계를 63,887 로
+         * 찍었습니다. 예전에는 소수를 들고 가서 화면에서 반올림했고 그래서 둘 다
+         * 1원씩 높게 보였습니다. 이번 달 청구액은 같았지만 부가세·기금의 경계에
+         * 걸리는 달이면 총액까지 틀어집니다.
+         *
+         * 절사를 구간마다 하지 않는 것도 같은 고지서가 알려 줍니다. 기본요금
+         * 877.42 + 722.58 을 각각 버리면 1,599 인데 고지서는 1,600 이었습니다.
+         */
+        const baseFee = floorWon(baseRaw);
+        const energyFee = floorWon(energyRaw);
         const climate = kwh * CONFIG.climate;
         const fuelAdj = kwh * CONFIG.fuelAdj;
         const subtotal = baseFee + energyFee + climate + fuelAdj;
-        // 한전 고지서의 끝수 처리 — 부가세는 반올림, 기금과 전기요금은 10원 미만 절사
         const vat = Math.round(subtotal * CONFIG.vatRate);
         const fund = Math.floor((subtotal * CONFIG.fundRate) / 10) * 10;
         const elecTotal = Math.floor((subtotal + vat + fund) / 10) * 10;
+        const truncation = elecTotal - (subtotal + vat + fund);
 
         /* TV수신료는 전기요금이 아니라 한전이 대신 걷어 주는 몫입니다.
            부가세도 기금도 붙지 않고 절사 대상도 아니라서, 전기요금을
@@ -359,7 +391,8 @@ export const Bill = {
             subtotal,
             vat,
             fund,
-            elecTotal, // 전기요금만 — TV수신료 앞까지
+            truncation, // 원단위절사 — 10원 미만을 버린 몫 (0 이하)
+            elecTotal, // 전기요금만 — TV수신료 앞까지 (고지서의 "당월요금계")
             tvFee,
             total, // 실제 청구금액 (전기요금 + TV수신료)
             stage: main.stage,

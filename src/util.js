@@ -18,6 +18,26 @@ export const uid = () =>
 
 export const fmt = {
     won: (n) => Math.round(n).toLocaleString("ko-KR") + "원",
+
+    /**
+     * 산출 내역용 — 원 미만이 있으면 소수 첫째 자리까지 (9,075.5원).
+     *
+     * 계절이 섞인 달은 구간 금액이 877.42 · 9,075.50 처럼 원 미만을 달고 나옵니다.
+     * won 으로 반올림해 찍으면 줄을 더한 값이 고지서 금액보다 1원 커져서
+     * (877 + 723 은 맞지만 9,076 + 17,320 … 은 56,996) 어디서 틀렸는지
+     * 찾게 됩니다. 소수를 보여 주면 56,995.8 이 56,995 로 절사되는 것이
+     * 그대로 보입니다. 청구 금액 자체는 언제나 won 으로 찍습니다.
+     */
+    wonDetail: (n) => {
+        const v = Math.round(n * 10) / 10;
+        return (
+            v.toLocaleString("ko-KR", {
+                minimumFractionDigits: Number.isInteger(v) ? 0 : 1,
+                maximumFractionDigits: 1,
+            }) + "원"
+        );
+    },
+
     kwh: (n) => n.toFixed(1),
 
     /**

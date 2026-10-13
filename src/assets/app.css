@@ -586,6 +586,13 @@ tr.bad td:nth-child(4) {
 .bill h3:first-child {
     margin-top: 0;
 }
+/* 산출 내역 안의 계절 구분 — 칸 제목(산출 내역 · 청구 내역)보다 한 단계 낮게 둡니다.
+   같은 굵기면 "하계 17일" 이 "청구 내역" 과 같은 급의 칸처럼 읽힙니다. */
+.bill h3.sub {
+    margin-top: 8px;
+    font-weight: 500;
+    color: var(--tx2);
+}
 
 /* 접힌 기록을 펴는 단추 — 표와 아래 단추들 사이에 놓입니다 */
 button.more {
