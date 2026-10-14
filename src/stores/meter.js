@@ -14,8 +14,9 @@ import { computed, reactive, ref } from "vue";
 import { uid, toJsonText } from "../util.js";
 import { Period } from "../calc.js";
 import {
-    DATA_VERSION,
+    emptyDoc,
     emptyTombstones,
+    isBlank,
     migrate,
     mergeDocs,
 } from "../schema.js";
@@ -24,10 +25,8 @@ import { Persist } from "./persist.js";
 /** 없는 달을 조회했을 때 돌려줄 자리표시자 */
 const BLANK = Object.freeze({ base: null, rec: Object.freeze([]) });
 
-const isBlank = (m) => m.base == null && (!m.rec || m.rec.length === 0);
-
 export const useMeterStore = defineStore("meter", () => {
-    const data = reactive({ version: DATA_VERSION, months: {}, savedAt: null });
+    const data = reactive({ ...emptyDoc(), savedAt: null });
 
     /**
      * 이 창에서 지운 것들. 다른 창과 합칠 때 되살아나지 않도록 씁니다.
@@ -244,8 +243,9 @@ export const useMeterStore = defineStore("meter", () => {
     /* 파일 연결 관련 — 화면 버튼이 부릅니다 */
     async function openFile() {
         if (Persist.needsPermission) {
-            if (await Persist.regrant()) {
-                load(await Persist.reload());
+            const fresh = (await Persist.regrant()) && (await Persist.reload());
+            if (fresh) {
+                load(fresh); // 못 읽었으면 보던 것을 그대로 둡니다
                 flash.value = {
                     text: "파일에서 불러옴",
                     error: false,
@@ -281,11 +281,17 @@ export const useMeterStore = defineStore("meter", () => {
      * 다른 창이 저장한 것을 따라잡습니다.
      * 이 창에 아직 못 보낸 변경이 있으면 건드리지 않습니다 —
      * 그건 저장할 때 합치기로 해결됩니다.
+     *
+     * 판은 바뀌었는데 내용을 받다 끊기면 아무것도 하지 않습니다. 못 받은 것을
+     * 적재하면 빈 문서가 되어, 보던 기록이 화면에서 통째로 사라집니다.
+     * 다음에 창이 다시 보일 때 또 시도하면 됩니다.
      */
     async function refreshIfStale() {
         if (Persist.dirty || readOnly.value) return false;
         if (!(await Persist.serverChanged())) return false;
-        load(await Persist.reload());
+        const fresh = await Persist.reload();
+        if (!fresh) return false;
+        load(fresh);
         flash.value = {
             text: "다른 창의 변경을 불러왔습니다",
             error: false,

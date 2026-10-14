@@ -42,6 +42,7 @@ globalThis.alert = () => {};
 const server = {
     on: true, // 서버가 응답하는가
     corrupt: false, // 파일이 읽을 수 없는 상태인가
+    dropNextGet: false, // 다음 GET 한 번만 실패 — 판(HEAD)은 보이는데 내용을 못 받는 순간
     doc: null, // 지금 파일에 든 것
     version: 0,
     puts: 0,
@@ -67,6 +68,10 @@ globalThis.fetch = async (url, opts = {}) => {
         return ok({ app: "elec-meter", save: true });
 
     if (String(url).includes("elec-data.json")) {
+        if (method === "GET" && server.dropNextGet) {
+            server.dropNextGet = false;
+            throw new Error("내용을 받는 중에 끊김");
+        }
         if (method === "GET" || method === "HEAD") {
             /* 깨진 파일은 404 가 아닙니다 — 없는 것과 사고를 갈라 줍니다 */
             if (server.corrupt)
@@ -285,6 +290,42 @@ group("읽을 수 없는 파일을 덮어쓰지 않는가");
     t("브라우저 사본을 빈 것으로 덮지 않는다", ls.size, 0);
 
     server.corrupt = false;
+}
+
+/* ------------------------------------------------------------ 따라잡기 실패 */
+group("다시 읽다 실패해도 화면을 비우지 않는가");
+{
+    /*
+     * 창이 다시 보이면 다른 창이 저장한 것을 따라잡습니다. 판은 HEAD 로 확인하고
+     * 내용은 GET 으로 받는데, 그 사이에 끊기면(폰에서 탭으로 돌아오는 순간)
+     * 다시 읽기가 null 을 줍니다. 예전에는 그걸 그대로 적재해 화면이 빈 문서가
+     * 되었습니다 — 파일은 무사했지만 보던 기록이 통째로 사라져 보였습니다.
+     */
+    ls.clear();
+    server.set(docOf({ "2026-08": { base: 100, rec: [rec("a", 20, 150)] } }));
+    const store = await freshWindow();
+
+    server.set(
+        docOf({
+            "2026-08": {
+                base: 100,
+                rec: [rec("a", 20, 150), rec("b", 21, 160)],
+            },
+        }),
+    ); // 다른 창이 저장
+    server.dropNextGet = true;
+    t("따라잡지 못했다고 돌려준다", await store.refreshIfStale(), false);
+    t(
+        "보던 기록이 그대로 남는다",
+        store.readings("2026-08").map((r) => r.id),
+        ["a"],
+    );
+    t("다음에 다시 보이면 그때 따라잡는다", await store.refreshIfStale(), true);
+    t(
+        "따라잡은 기록",
+        store.readings("2026-08").map((r) => r.id),
+        ["a", "b"],
+    );
 }
 
 /* ---------------------------------------------------------------- 빈 달 */

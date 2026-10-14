@@ -10,10 +10,7 @@ import { dataApi } from "./scripts/data-api.mjs";
 const dataApiPlugin = {
     name: "elec-meter-data-api",
     configureServer(server) {
-        const handle = dataApi();
-        server.middlewares.use((req, res, next) => {
-            handle(req, res, next);
-        });
+        server.middlewares.use(dataApi());
     },
 };
 

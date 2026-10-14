@@ -20,7 +20,7 @@
  * persist → view → store → persist 로 도는 순환 의존을 만들지 않기 위해서입니다.
  */
 import { CONFIG } from "../config.js";
-import { migrate, mergeDocs } from "../schema.js";
+import { emptyDoc, migrate, mergeDocs } from "../schema.js";
 import {
     ConflictError,
     FileStore,
@@ -81,8 +81,8 @@ export const Persist = {
 
     /* ---------- 시작 시 불러오기 ----------
        연결해 둔 파일이 있으면 그쪽이 사용자가 명시적으로 고른 곳이므로 우선합니다.
-       없으면 같은 폴더의 JSON 과 브라우저 저장소 중 savedAt 이 최신인 쪽을 씁니다.
-       (서버로 열었다 껐다 하는 사이에 어느 쪽이 앞설지 정해져 있지 않습니다) */
+       없으면 같은 폴더의 JSON 과 브라우저 사본을 합칩니다(adopt) — 어느 한쪽을
+       고르면 다른 쪽에만 있던 기록이 사라집니다. */
     async init() {
         const perm = await FileStore.restore();
         if (perm === "granted") {
@@ -138,7 +138,7 @@ export const Persist = {
             /* 파일이 깨진 때도 손대지 않습니다 — 브라우저 사본이 복구
                재료로 남아 있을 수 있는데, 빈 것으로 덮으면 그마저 잃습니다. */
             if (!this.tooNew && !this.brokenFile) {
-                LocalStore.write({ months: {} });
+                LocalStore.write(emptyDoc());
             }
             return null;
         }

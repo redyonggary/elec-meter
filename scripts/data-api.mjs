@@ -41,6 +41,9 @@ const BACKUP_DIR = join(DATA_DIR, "backups");
 const BACKUP_KEEP = 30;
 const BACKUP_MIN_GAP_MS = 60_000;
 const MAX_BODY = 8 * 1024 * 1024;
+/* 거절한 뒤에도 남은 본문은 읽어서 버립니다(아래 readBody). 다만 끝없이 보내는
+   상대까지 받아 줄 수는 없어, 이 배수를 넘으면 그때는 연결을 끊습니다. */
+const DRAIN_LIMIT = MAX_BODY * 4;
 
 let lastBackup = 0;
 
@@ -162,17 +165,29 @@ const json = (res, code, obj) => {
     res.end(body);
 };
 
+/**
+ * 요청 본문을 문자열로 읽습니다. MAX_BODY 를 넘으면 tooLarge 로 거절합니다.
+ *
+ * 거절한 뒤에도 남은 본문은 끝까지 읽어서 버립니다. 상대는 그 순간에도 본문을
+ * 올리는 중이라, 여기서 멈추거나(pause) 연결을 닫으면 상대의 쓰기가 끊기면서
+ * (EPIPE) 413 응답을 받기도 전에 "연결이 끊겼다" 로 끝납니다. 예전에는 멈추고
+ * Connection: close 로 닫았는데, 검사에서 두 번에 한 번꼴로 그렇게 죽었습니다.
+ * 읽어서 버리면 413 이 제대로 닿고 연결도 다시 쓸 수 있습니다.
+ */
 function readBody(req) {
     return new Promise((resolve, reject) => {
         const chunks = [];
         let size = 0;
+        let over = false;
         req.on("data", (c) => {
             size += c.length;
+            if (over) {
+                if (size > DRAIN_LIMIT) req.destroy();
+                return;
+            }
             if (size > MAX_BODY) {
-                /* 여기서 소켓을 끊어 버리면 아래에서 보내는 응답이 상대에게
-                   닿지 못해 "연결이 끊겼다" 로만 보입니다. 더 받지만 않고
-                   열어 두어야 왜 거절당했는지 알려 줄 수 있습니다. */
-                req.pause();
+                over = true;
+                chunks.length = 0;
                 const err = new Error("본문이 너무 큽니다.");
                 err.tooLarge = true;
                 reject(err);
@@ -180,7 +195,9 @@ function readBody(req) {
             }
             chunks.push(c);
         });
-        req.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
+        req.on("end", () => {
+            if (!over) resolve(Buffer.concat(chunks).toString("utf8"));
+        });
         req.on("error", reject);
     });
 }
@@ -257,13 +274,8 @@ export function dataApi() {
                 text = await readBody(req);
                 JSON.parse(text); // 깨진 데이터로 원본을 덮어쓰지 않도록 검증
             } catch (e) {
-                if (e.tooLarge) {
-                    /* 본문을 끝까지 읽지 않고 답했으므로 이 연결은 더 쓸 수
-                       없습니다. 닫는다고 알려 주지 않으면 상대가 같은 소켓을
-                       재사용하려다 다음 요청에서 끊깁니다. */
-                    res.setHeader("Connection", "close");
-                    return json(res, 413, { error: e.message });
-                }
+                /* 남은 본문은 readBody 가 계속 읽어 버리므로 연결은 멀쩡합니다 */
+                if (e.tooLarge) return json(res, 413, { error: e.message });
                 /* 형식이 틀린 것은 다 받고 나서 안 것이라 연결은 멀쩡합니다 */
                 return json(res, 400, { error: e.message });
             }

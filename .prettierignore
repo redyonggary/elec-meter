@@ -1,6 +1,5 @@
 node_modules/
 dist/
-backups/
 elec-meter.html
 data/
 package-lock.json
