@@ -2,36 +2,40 @@
 /** 마감 예측 — 이 속도로 계속 쓰면 어떻게 되는지, 그리고 단계를 지키려면 얼마까지. */
 import { computed } from "vue";
 import { fmt } from "../util.js";
-import { Usage, Bill, Analyze } from "../calc.js";
+import { Usage, Bill } from "../calc.js";
 import StatCard from "./StatCard.vue";
 
 const props = defineProps({ view: { type: Object, required: true } });
 
-const remain = computed(() =>
-    Math.max(0, props.view.period.end - props.view.now),
-);
-
 /* 끝난 기간은 예측할 것이 없습니다. 같은 숫자를 세 번 늘어놓는 대신 확정된 값을 보여 줍니다. */
-const closed = computed(() => remain.value <= 0);
+const closed = computed(() => !props.view.periodOpen);
 
+/* 후보는 useMonthView 가 구해 둔 것을 씁니다 — 경고·그래프와 같은 후보여야
+   이 칸의 예상과 위의 경고가 서로 다른 속도를 말하지 않습니다.
+   kWh 는 요금을 낸 그 kWh(청구 kWh, 정수로 끊은 값)를 보여 줍니다. 끊기 전 값을
+   반올림해 찍으면 "250 kWh · 47,120원" 인데 47,120원은 249 kWh 의 요금이었습니다. */
 const scenarios = computed(() => {
-    const { base, readings, period, used, ready } = props.view;
-    if (!ready || closed.value) return [];
-    return Analyze.scenarios(readings, period, used).map(([name, kw]) => {
+    const { base, readings, period, scenarios: list } = props.view;
+    if (closed.value) return [];
+    return list.map(([name, kw]) => {
         const b = Bill.calc(Usage.segments(base, readings, period, kw));
         return {
             label: `${name} 기준 (${fmt.kwh(kw * 24)} kWh/일)`,
-            value: b.rawTotal.toFixed(0),
+            value: String(b.kwh),
             unit: `kWh · ${fmt.won(b.total)}`,
         };
     });
 });
 
-const deadline = computed(
-    () =>
-        `마감까지 ${fmt.duration(remain.value)} 남음 ` +
-        `(${props.view.period.end.getMonth() + 1}/${props.view.period.end.getDate() - 1} 24:00 기준)`,
-);
+/* 마지막 날은 "끝 시각의 1ms 전" 으로 구합니다. 끝 날짜에서 1을 빼면
+   검침일이 1일일 때 "10/0" 이 됩니다. 기간을 적는 다른 카드도 같은 식입니다. */
+const deadline = computed(() => {
+    const { period, now } = props.view;
+    return (
+        `마감까지 ${fmt.duration(Math.max(0, period.end - now))} 남음 ` +
+        `(${fmt.date(new Date(period.end - 1))} 24:00 기준)`
+    );
+});
 
 /**
  * "지금 단계로 마치려면 하루 얼마까지" — 남은 여유를 행동으로 바꿔 줍니다.
@@ -50,6 +54,14 @@ const allowance = computed(() => {
         return {
             hard: true,
             text: `이미 ${bill.stage + 1}단계입니다. 더 오를 단계가 없어 지켜야 할 하루 사용량도 없습니다.`,
+        };
+    }
+    /* 마감이 코앞이라 어떤 속도로도 다음 단계에 닿지 못할 때. 마지막 지침을
+       14일 밤에 넣으면 늘 이 상태로 몇 분을 지납니다. */
+    if (out.locked) {
+        return {
+            hard: false,
+            text: `남은 시간 안에는 ${bill.stage + 1}단계를 넘지 않습니다.`,
         };
     }
     /* 지금 멈춰도 넘는 상태. 앱에서 stage 로 늘 현재 단계를 넘기므로
@@ -107,8 +119,10 @@ const allowance = computed(() => {
                     :value="s.value"
                     :unit="s.unit"
                 />
+                <!-- 후보가 비는 것은 모든 기록이 기간 시작 정각(15일 00:00)에 있을 때뿐입니다
+                     — 기록이 하나여도 "기간 평균" 은 나옵니다. -->
                 <div v-if="!scenarios.length" class="empty">
-                    기록이 2개 이상이어야 예측됩니다.
+                    기간이 시작된 뒤의 기록이 있어야 예측됩니다.
                 </div>
             </div>
             <div class="hint">

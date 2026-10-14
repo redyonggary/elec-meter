@@ -51,7 +51,6 @@ const view = computed(() => {
             hint:
                 s.lastError ||
                 `${saved.value} · 기록을 추가하거나 삭제하면 즉시 파일에 반영됩니다. 따로 하실 일은 없습니다.`,
-            button: "데이터 파일 열기",
         };
     }
     if (s.needsPermission) {

@@ -55,10 +55,7 @@ const hiddenCount = computed(() => Math.max(0, props.rows.length - SHOWN));
  * 없습니다. 그래서 펴는 단추가 "여기 들어 있다" 고 말합니다.
  */
 const hiddenBad = computed(
-    () =>
-        newestFirst.value
-            .slice(SHOWN)
-            .filter((r) => r.delta != null && r.delta < 0).length,
+    () => newestFirst.value.slice(SHOWN).filter((r) => r.backward).length,
 );
 
 /* 달을 옮기면 다시 접습니다. 그러지 않으면 한 달을 펴 본 것이 다음 달까지
@@ -138,7 +135,7 @@ function clearAll() {
                         :key="r.id"
                         :class="{
                             last: r.id === latestId && rows.length > 1,
-                            bad: r.delta != null && r.delta < 0,
+                            bad: r.backward,
                         }"
                     >
                         <td>{{ fmt.dateTime(r.t) }}</td>

@@ -12,7 +12,8 @@ defineProps({
     <div class="stat" :class="{ hl: highlight }">
         <div class="k">{{ label }}</div>
         <div class="v">
-            {{ value }}<small v-if="unit">{{ unit }}</small>
+            <!-- 값이 없을 때(-) 단위를 붙이면 "-kWh" 처럼 읽힙니다 -->
+            {{ value }}<small v-if="unit && value !== '-'">{{ unit }}</small>
         </div>
     </div>
 </template>

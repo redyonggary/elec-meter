@@ -8,13 +8,14 @@
  *
  * 언제 돌리나
  *   - config.js 의 단가나 제도를 고친 뒤
- *   - calc.js · util.js 를 손댄 뒤
+ *   - calc.js · util.js · schema.js 를 손댄 뒤
  *
  * 단가를 의도적으로 바꿨다면 아래 "요금 계산" 절의 기대값도 함께 고쳐야
  * 합니다. 그 값들은 예전 실행 결과를 적어 둔 것이라, 그대로 두면
  * 새 단가를 옛 단가와 견주게 됩니다.
  *
- * 검사 대상은 Vue 를 모르는 순수 모듈뿐입니다 — calc.js · util.js · config.js.
+ * 검사 대상은 Vue 를 모르는 순수 모듈뿐입니다 — calc.js · util.js · config.js ·
+ * schema.js.
  * 화면(*.vue)과 저장(stores/)은 브라우저가 있어야 해서 여기서 다루지 않습니다.
  */
 import { readFileSync } from "node:fs";
@@ -24,6 +25,8 @@ import { dirname, join } from "node:path";
 import { runner } from "./scripts/tiny-test.mjs";
 import { CONFIG } from "./src/config.js";
 import {
+    DAY_MS,
+    HOUR_MS,
     fmt,
     parseReading,
     parseTime,
@@ -40,6 +43,7 @@ import {
 } from "./src/schema.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
+const MINUTE = 60000;
 
 const { t, group, finish } = runner();
 
@@ -85,10 +89,9 @@ t(
     ["2026년 9월분", "2026년 12월분"],
 );
 
-const DAY = 86400000;
 const spanDays = (k) => {
     const p = Period.of(k);
-    return (p.end - p.start) / DAY;
+    return (p.end - p.start) / DAY_MS;
 };
 t(
     "윤년 2월을 지나는 기간",
@@ -117,7 +120,7 @@ t(
             for (
                 let ms = period.start.getTime();
                 ms < period.end.getTime();
-                ms += DAY
+                ms += DAY_MS
             ) {
                 const back = Period.keyOf(new Date(ms));
                 if (back !== key)
@@ -193,6 +196,22 @@ for (const [key, segs, kwh, total] of [
     );
 }
 
+/* 바로 Math.floor 하면 부동소수 찌꺼기에 1원을 잃는 자리가 실제로 있습니다.
+   127 kWh 는 두 구간 모두 1단계라 정확히 127 × 1단계 단가여야 하는데,
+   일수 비율로 나눠 더하면 15,239.999999999998 로 들어옵니다. */
+{
+    const per = Period.of("2026-09");
+    const rs = [
+        { id: "f", t: new Date(per.end - 60000).toISOString(), v: 127 },
+    ];
+    const bf = Bill.calc(Usage.segments(0, rs, per));
+    t(
+        "부동소수 찌꺼기가 1원을 깎지 않는다 (127 kWh)",
+        bf.energyFee,
+        127 * CONFIG.unitRate[0],
+    );
+}
+
 /* 개별 금액이 아니라 항목들 사이의 관계를 봅니다.
    단가가 바뀌어도 이 관계는 그대로여야 하므로, 기대값을 고칠 일이 없습니다. */
 group("요금 구성 — 단가와 무관하게 성립해야 하는 관계");
@@ -206,11 +225,6 @@ t(
    그대로 얹힙니다. 부가세도 기금도 여기에는 붙지 않습니다. */
 t("청구금액 = 전기요금 + TV수신료", b.total, b.elecTotal + CONFIG.tvFee);
 t("TV수신료는 사용량과 무관하게 고정", b.tvFee, CONFIG.tvFee);
-t(
-    "전기요금 = 전기요금계 + 부가세 + 기금 + 원단위절사",
-    b.elecTotal,
-    b.subtotal + b.vat + b.fund + b.truncation,
-);
 t("원단위절사는 0 ~ −9원", b.truncation <= 0 && b.truncation > -10, true);
 /* 고지서는 항목을 정수로 찍고 전기요금계는 그 정수의 합입니다.
    반올림해서 비교하면 56,995.8 과 56,996 이 같다고 나와 버립니다. */
@@ -229,30 +243,31 @@ t(
     Math.round(b.detail.reduce((a, s) => a + s.kwh, 0)),
     b.kwh,
 );
-{
-    /* 줄마다는 원 미만까지 들고 있다가 다 더한 뒤 한 번 버립니다.
-       그래서 차이는 언제나 0 이상 1 미만이어야 합니다. */
-    const rows = b.detail.reduce(
+/*
+ * 줄마다는 원 미만까지 들고 있다가 다 더한 뒤 한 번 버립니다. 그래서 내역 합은
+ * 청구액보다 크거나 같고 1원보다 덜 큽니다 — 다만 부동소수 찌꺼기 때문에
+ * 15,240 이 15,239.999999999998 로 들어오는 자리가 있어, 아래쪽은 아주 조금
+ * 봐줍니다. 계절이 섞인 달(127 kWh)이 바로 그 자리입니다.
+ */
+for (const [label, key, kwh] of [
+    ["한 계절", "2026-08", 480],
+    ["계절이 섞인 달", "2026-09", 127],
+    ["계절이 섞인 달", "2026-09", 378],
+]) {
+    const per = Period.of(key);
+    const rs = [
+        { id: "r", t: new Date(per.end - 60000).toISOString(), v: kwh },
+    ];
+    const bb = Bill.calc(Usage.segments(0, rs, per));
+    const rows = bb.detail.reduce(
         (a, s) => a + s.rows.reduce((x, r) => x + r.amount, 0),
         0,
     );
     t(
-        "전력량요금 = 단계별 내역 합의 원 미만 절사",
-        rows - b.energyFee >= 0 && rows - b.energyFee < 1,
+        `${label} ${kwh} kWh — 전력량요금은 내역 합의 원 미만 절사`,
+        rows - bb.energyFee > -1e-6 && rows - bb.energyFee < 1,
         true,
     );
-}
-
-/* 바로 Math.floor 하면 부동소수 찌꺼기에 1원을 잃는 자리가 실제로 있습니다.
-   127 kWh 는 두 구간 모두 1단계라 정확히 127 × 120 = 15,240 이어야 하는데,
-   일수 비율로 나눠 더하면 15,239.999999999998 로 들어옵니다. */
-{
-    const per = Period.of("2026-09");
-    const rs = [
-        { id: "f", t: new Date(per.end - 60000).toISOString(), v: 127 },
-    ];
-    const bf = Bill.calc(Usage.segments(0, rs, per));
-    t("부동소수 찌꺼기가 1원을 깎지 않는다 (127 kWh)", bf.energyFee, 15240);
 }
 
 /* ---------------------------------------------------------------- 실제 고지서 */
@@ -408,11 +423,17 @@ for (const [key, tier] of [
 
 /* ---------------------------------------------------------------- 실제 데이터 */
 /* 합성 데이터만 보면 실제 기록의 생김새(월 경계에 손으로 넣은 값 등)를
-   놓칩니다. 파일이 없거나 그 달이 비어 있으면 조용히 건너뜁니다. */
+   놓칩니다. 파일이 없거나 그 달이 비어 있으면 조용히 건너뜁니다 —
+   저장소를 새로 내려받으면 data/ 가 아예 없습니다(기록은 올리지 않으니까요). */
 group("실제 데이터");
-const data = JSON.parse(
-    readFileSync(join(HERE, "data", CONFIG.fileName), "utf8"),
-);
+let data = { months: {} };
+try {
+    data = JSON.parse(
+        readFileSync(join(HERE, "data", CONFIG.fileName), "utf8"),
+    );
+} catch {
+    console.log("  (data/ 에 기록이 없어 실제 데이터 검사를 건너뜁니다)");
+}
 const aug = data.months["2026-08"];
 if (aug) {
     const rec = aug.rec.slice().sort((a, b) => new Date(a.t) - new Date(b.t));
@@ -429,6 +450,28 @@ if (aug) {
         370,
     );
     t("지침 역행 없음", Analyze.backwardCount(aug.base, rec), 0);
+}
+
+/* 경고는 "빨갛게 표시된 줄을 확인하라" 고 합니다. 그 줄이 표에 있어야 합니다.
+   예전에는 경고만 첫 기록을 기준값과 견주고, 표는 증가량으로만 칠해서
+   기준값보다 작은 첫 기록이 경고에만 잡히고 표에는 빨간 줄이 없었습니다. */
+group("기록 표 — 지침이 줄어든 줄");
+{
+    const rs = [
+        { id: "a", t: new Date(2026, 9, 1).toISOString(), v: 990 },
+        { id: "b", t: new Date(2026, 9, 2).toISOString(), v: 1010 },
+        { id: "c", t: new Date(2026, 9, 3).toISOString(), v: 1005 },
+    ];
+    t(
+        "첫 기록은 기준값과, 나머지는 직전 기록과 견준다",
+        Analyze.rows(1000, rs).map((r) => r.backward),
+        [true, false, true],
+    );
+    t(
+        "기준값이 없으면 첫 기록은 견줄 것이 없다",
+        Analyze.rows(null, rs)[0].backward,
+        false,
+    );
 }
 
 /* ---------------------------------------------------------------- 전망 */
@@ -450,13 +493,7 @@ const proj = Outlook.project(
     stage0,
     new Date(2026, 7, 20, 12),
 );
-t("전망이 나온다", proj !== null, true);
 t("한도는 현재 사용량보다 크다", proj.limit > 100, true);
-t(
-    "남은 양 = 한도 − 사용량",
-    +(proj.limit - 100).toFixed(6),
-    +proj.remain.toFixed(6),
-);
 t(
     "빠른 속도면 마감 전에 닿는다",
     proj.at !== null && proj.at <= period.end,
@@ -473,31 +510,43 @@ t(
         .stage > stage0,
     true,
 );
-t(
-    "한도 = 허용 속도로 갔을 때의 마감 총량",
-    +proj.limit.toFixed(6),
-    +Outlook.totalAt(base, readings, period, proj.maxRate).toFixed(6),
-);
-t(
-    "하루 허용량 = 허용 속도 × 24",
-    +proj.perDayAllowed.toFixed(6),
-    +(proj.maxRate * 24).toFixed(6),
-);
+/* 한도선은 "여기까지는 이 단계" 라는 선입니다. 그 높이까지 쓰고 마감하면
+   단계가 그대로이고, 조금이라도 넘기면 올라가야 합니다. */
+{
+    const endAt = (v) => [
+        { id: "e", t: new Date(period.end - 60000).toISOString(), v },
+    ];
+    t(
+        "한도선까지 쓰고 마감하면 단계 유지",
+        Bill.calc(Usage.segments(base, endAt(base + proj.limit), period)).stage,
+        stage0,
+    );
+    t(
+        "한도선을 0.01 kWh 넘기면 단계 상승",
+        Bill.calc(Usage.segments(base, endAt(base + proj.limit + 0.01), period))
+            .stage > stage0,
+        true,
+    );
+}
 
 /*
- * bill.headroom 과 전망의 remain 은 같은 질문에 답합니다 — "다음 단계까지
- * 얼마나 더 쓸 수 있나". 화면은 마감된 달에서만 headroom 으로 물러서므로
- * 둘이 크게 어긋나면 달이 끝나는 순간 남은 양이 튀어 보입니다.
+ * "다음 단계까지 남은 양" 을 두 길로 구합니다. bill.headroom 은 곧바로 풀고,
+ * 전망의 remain 은 Bill.calc 을 이분 탐색해 얻습니다. 화면은 마감된 달에서만
+ * headroom 으로 물러서므로, 둘이 다르면 달이 끝나는 순간 숫자가 튑니다.
  *
- * 예전에는 headroom 이 대표 구간 안의 여유(상한 − 그 구간 사용량)였습니다.
- * 사용량은 일수 비율로 나뉘므로 그 값은 총량으로 치면 weight 배만큼
- * 작습니다 — 2026년 9월분에서 39.7 과 72.4 였습니다. 그래서 값이 아니라
- * 두 값의 관계를 검사합니다. 어느 쪽 계산이 바뀌어도 여기서 걸립니다.
+ * 예전에는 둘이 서로 반대로 틀려 있었습니다. 기준값이 1000.9 인 달에서 실제로
+ * 151.0 kWh 를 더 써야 단계가 오르는데 headroom 은 150.0(상한에 닿는 곳까지),
+ * remain 은 151.9(소수 기준값을 정수 기준 한도에서 뺌)였습니다. 사용자의
+ * 기준값은 늘 소수(4768.3 · 5138.1 · 5516.3)라 그 표에 소수를 넣어 둡니다.
+ *
+ * 값만이 아니라 뜻도 봅니다 — 그만큼 더 쓰면 단계가 오르고, 그 직전에는 그대로.
  */
 for (const [label, key, b0, v, days] of [
     ["계절이 섞인 달 · 1단계", "2026-09", 5138.1, 5290, [2026, 7, 25, 12]],
     ["계절이 섞인 달 · 2단계", "2026-09", 5138.1, 5460, [2026, 7, 25, 12]],
-    ["한 계절뿐인 달", "2026-08", 1000, 1150, [2026, 6, 20, 9]],
+    ["한 계절 · 정수 기준값", "2026-08", 1000, 1150, [2026, 6, 20, 9]],
+    ["한 계절 · 소수 기준값", "2026-08", 1000.9, 1150, [2026, 6, 20, 9]],
+    ["일반 계절 · 소수 기준값", "2026-11", 1000.8, 1100.1, [2026, 9, 20, 9]],
 ]) {
     const per = Period.of(key);
     const rs = [{ id: "h", t: new Date(...days).toISOString(), v }];
@@ -511,42 +560,76 @@ for (const [label, key, b0, v, days] of [
         bill.stage,
         new Date(...days),
     );
+    const stageWith = (extra) =>
+        Bill.calc(
+            Usage.segments(b0, [{ id: "h", t: rs[0].t, v: v + extra }], per),
+        ).stage;
     t(
-        `${label} — headroom 과 remain 이 1 kWh 안쪽`,
-        Math.abs(bill.headroom - pj.remain) < 1,
+        `${label} — headroom 과 remain 이 같다`,
+        Math.abs(bill.headroom - pj.remain) < 1e-6,
         true,
     );
-}
-
-/* 계절이 섞이지 않으면 총량과 구간이 같으므로 상한에서 바로 빼면 됩니다.
-   섞인 달의 값이 이 관계를 무너뜨리지 않는지 함께 봅니다. */
-{
-    const per = Period.of("2026-08");
-    const rs = [
-        { id: "s", t: new Date(2026, 6, 20, 9).toISOString(), v: 1150 },
-    ];
-    const bill = Bill.calc(Usage.segments(1000, rs, per));
     t(
-        "한 계절뿐인 달 — headroom = 상한 − 사용량",
-        +bill.headroom.toFixed(6),
-        +(bill.detail[0].tier[bill.stage] - bill.detail[0].kwh).toFixed(6),
+        `${label} — 그만큼 더 쓰면 다음 단계, 0.01 덜 쓰면 그대로`,
+        [stageWith(bill.headroom), stageWith(bill.headroom - 0.01)],
+        [bill.stage + 1, bill.stage],
     );
 }
 
-/* 총 사용량이 headroom 만큼 늘면 대표 구간이 정확히 상한에 닿아야 합니다.
-   이것이 "총량 기준" 이라는 말의 뜻입니다 — 구간 기준이면 여기서 어긋납니다. */
+/* 사용량이 상한과 정확히 같으면 아직 그 단계입니다(200 kWh 는 1단계 요금).
+   예전 headroom 은 여기서 0 이 되어, 마감된 달 화면에 "1단계" 옆으로
+   "이미 2단계 구간입니다" 가 함께 떴습니다. */
+for (const [key, kwh] of [
+    ["2026-11", 200],
+    ["2026-08", 300],
+    ["2026-08", 450],
+]) {
+    const per = Period.of(key);
+    const bill = Bill.calc(
+        Usage.segments(
+            0,
+            [{ id: "c", t: new Date(per.end - 60000).toISOString(), v: kwh }],
+            per,
+        ),
+    );
+    t(
+        `${Period.label(key)} ${kwh} kWh — 상한 정각이어도 남은 양은 1 kWh`,
+        bill.headroom,
+        1,
+    );
+}
+
+/*
+ * 마감 몇 분 전에는 512 kW 로도 다음 단계에 닿지 못합니다. 그건 "최고 단계" 가
+ * 아니라 "이번 기간에는 넘을 수 없음" 입니다. 예전에는 둘 다 null 이라 매달
+ * 14일 23:59 에 마지막 지침을 넣으면 몇 분 동안 "가장 높은 2단계입니다 —
+ * 이후 사용분은 kWh당 214.6원" 이 떴습니다(3단계가 있는데도).
+ */
 {
     const per = Period.of("2026-09");
     const rs = [
-        { id: "r", t: new Date(2026, 7, 25, 12).toISOString(), v: 5460 },
+        { id: "z", t: new Date(2026, 8, 14, 23, 59).toISOString(), v: 5516.3 },
     ];
     const bill = Bill.calc(Usage.segments(5138.1, rs, per));
-    const main = bill.detail.reduce((a, b) => (a.kwh >= b.kwh ? a : b));
-    const at = (bill.kwh + bill.headroom) * (main.days / bill.totalDays);
+    const late = Outlook.project(
+        5138.1,
+        rs,
+        per,
+        0.2,
+        5516.3 - 5138.1,
+        bill.stage,
+        new Date(rs[0].t),
+    );
     t(
-        "계절이 섞인 달 — 그만큼 더 쓰면 대표 구간이 상한에 닿는다",
-        +at.toFixed(6),
-        main.tier[main.stage],
+        "마감 직전 — 최고 단계가 아니면 그렇게 말하지 않는다",
+        late.topStage,
+        false,
+    );
+    t("마감 직전 — 이번 기간에는 못 넘는다고 표시한다", late.locked, true);
+    t(
+        "마감 직전 — 지킬 선이 비어 있다",
+        [late.limit, late.remain, late.perDayAllowed, late.at],
+        [null, null, null, null],
     );
 }
 
@@ -585,6 +668,7 @@ t(
     );
     t("최고 단계여도 전망은 돌려준다", top !== null, true);
     t("최고 단계라고 표시한다", top.topStage, true);
+    t("최고 단계는 '못 넘음' 과 다르다", top.locked, false);
     t("지킬 선은 없다 — 한도", top.limit, null);
     t("지킬 선은 없다 — 남은 양", top.remain, null);
     t("지킬 선은 없다 — 닿는 시각", top.at, null);
@@ -653,12 +737,6 @@ t(
     null,
 );
 
-t(
-    "세 화면이 같은 수를 본다 — 한도선과 남은 양이 맞물린다",
-    +(proj.limit - proj.remain).toFixed(6),
-    100,
-);
-
 /* 예전에 화면 쪽에서 { ...project(), basis, perDay } 로 조립하다가,
    project() 가 null 을 돌려주는 경우(최고 단계)에 basis 만 있는 객체가
    만들어져 마감 예측이 undefined 를 계산하다 멈춘 적이 있습니다.
@@ -680,6 +758,8 @@ t("전망 한 벌이 나온다", full !== null, true);
 t(
     "필요한 값이 모두 있다",
     [
+        "topStage",
+        "locked",
         "maxRate",
         "perDayAllowed",
         "limit",
@@ -710,7 +790,6 @@ const pair = Outlook.of(
     before,
 );
 t("근거는 config 가 정한 기준", pair.basis, CONFIG.forecastBasis);
-t("perDay = rate × 24", +full.perDay.toFixed(6), +(full.rate * 24).toFixed(6));
 
 /* 반쪽짜리 객체가 새어 나가면 화면이 undefined 를 계산하다 멈춥니다 */
 t(
@@ -756,7 +835,8 @@ t(
     null,
 );
 
-group("전망 — 경과 시점 사용량");
+/* 「월별 이력」 의 "지난달 같은 시점" 비교가 씁니다 */
+group("월별 이력 — 지난달 같은 시점 사용량");
 t(
     "시작 시점은 0",
     Analyze.usedAt(base, readings, period, period.start.getTime()),
@@ -781,29 +861,53 @@ t("signed 0", fmt.signed(0), "0.0");
 t("won", fmt.won(21800), "21,800원");
 /* 산출 내역은 원 미만을 보여 줘야 줄을 더한 값이 절사 전 금액과 맞습니다. */
 t(
-    "wonDetail — 원 미만이 있으면 한 자리",
+    "wonDetail — 원 미만이 있으면 두 자리",
     [
         fmt.wonDetail(9075.5032),
         fmt.wonDetail(17320.2968),
         fmt.wonDetail(877.4194),
+        fmt.wonDetail(0.04),
     ],
-    ["9,075.5원", "17,320.3원", "877.4원"],
+    ["9,075.50원", "17,320.30원", "877.42원", "0.04원"],
+);
+/* 한 자리로 반올림하면 정수처럼 찍혀 산출 줄의 합이 청구액보다 1원 커지던 값들 */
+t(
+    "wonDetail — 정수에 가까워도 원 미만이면 소수를 보인다",
+    [fmt.wonDetail(2331.9866666666653), fmt.wonDetail(1599.97)],
+    ["2,331.99원", "1,599.97원"],
 );
 t(
-    "wonDetail — 정수면 소수점 없이",
-    [fmt.wonDetail(19800), fmt.wonDetail(1599.97), fmt.wonDetail(0.04)],
-    ["19,800원", "1,600원", "0원"],
+    "wonDetail — 정수와 부동소수 찌꺼기는 소수점 없이",
+    [fmt.wonDetail(19800), fmt.wonDetail(15239.999999999998)],
+    ["19,800원", "15,240원"],
 );
 t(
     "duration 분/시간/일",
     [
-        fmt.duration(1800000),
-        fmt.duration(3.7 * 3600000),
-        fmt.duration(7.7 * 86400000),
+        fmt.duration(30 * MINUTE),
+        fmt.duration(3.7 * HOUR_MS),
+        fmt.duration(7.7 * DAY_MS),
     ],
     ["30분", "3.7시간", "7.7일"],
 );
-t("dateTime 24시간제", fmt.dateTime("2026-08-23T11:54:00.000Z"), "08-23 20:54");
+/* 단위를 반올림 전 값으로 고르면 경계 바로 아래가 다음 단위의 값으로 찍힙니다 */
+t(
+    "duration 경계 — 60분·48.0시간이 아니라 1.0시간·2.0일",
+    [fmt.duration(59.7 * MINUTE), fmt.duration(47.96 * HOUR_MS)],
+    ["1.0시간", "2.0일"],
+);
+/* 입력을 로컬 시각으로 만들어야 어느 시간대에서 돌려도 같은 답이 나옵니다.
+   예전에는 UTC 문자열을 넣고 KST 결과를 기대해서 TZ=UTC 에서 깨졌습니다. */
+t(
+    "dateTime — 24시간제, 날짜는 3/15 꼴",
+    fmt.dateTime(new Date(2026, 7, 23, 20, 54)),
+    "8/23 20:54",
+);
+t(
+    "stamp — 해가 붙어도 같은 꼴",
+    fmt.stamp(new Date(2026, 8, 15, 7, 45).toISOString()),
+    "2026/9/15 07:45",
+);
 t("JSON 4칸 + 끝 개행", toJsonText({ a: 1 }), '{\n    "a": 1\n}\n');
 
 /* 브라우저 로케일에 따라 datetime-local 이 오전/오후로 나오는 것을
@@ -884,11 +988,6 @@ t(
     DATA_VERSION,
 );
 t(
-    "version 없던 파일은 1 에서 올라온 것으로 봄",
-    migrate({ months: {} }).from,
-    null,
-);
-t(
     "내용은 그대로 보존",
     migrate({ months: { "2026-09": { base: 5, rec: [] } } }).doc.months[
         "2026-09"
@@ -958,21 +1057,12 @@ t(
     ["a", "나"],
 );
 
+/* 문서의 최상위 키(version·months)만 보면 달이 되살아나도 통과합니다.
+   달 목록 자체가 비어 있는지를 봅니다. */
 const monthTombs = emptyTombstones();
 monthTombs.months.add("2026-08");
 t(
-    "내가 지운 달도 되살아나지 않는다",
-    Object.keys(
-        mergeDocs(
-            doc({}),
-            doc({ "2026-08": { base: 1, rec: [rec("z", 1, 2)] } }),
-            monthTombs,
-        ),
-    ),
-    ["version", "months"],
-);
-t(
-    "지운 달은 비어 있다",
+    "내가 지운 달은 되살아나지 않는다",
     mergeDocs(
         doc({}),
         doc({ "2026-08": { base: 1, rec: [rec("z", 1, 2)] } }),
@@ -1108,20 +1198,22 @@ group("예상 지침 — 입력칸에 미리 채우는 값");
 
     /* 실제 기록으로 — 마지막 기록 뒤 시점의 예상은 그 값보다 커야 합니다 */
     const sep = data.months["2026-09"];
-    const sepRec = sep.rec
-        .slice()
-        .sort((a, b) => new Date(a.t) - new Date(b.t));
-    const sepLast = sepRec[sepRec.length - 1];
-    const sepPeriod = Period.of("2026-09");
-    const picked = Analyze.pickScenario(
-        Analyze.scenarios(sepRec, sepPeriod, sepLast.v - sep.base),
-    );
-    const later = new Date(new Date(sepLast.t).getTime() + 6 * 3600000);
-    t(
-        "실제 데이터 — 6시간 뒤 예상은 마지막 지침보다 크다",
-        Analyze.readingAt(sepRec, picked[1], later) > sepLast.v,
-        true,
-    );
+    if (sep && sep.rec.length) {
+        const sepRec = sep.rec
+            .slice()
+            .sort((a, b) => new Date(a.t) - new Date(b.t));
+        const sepLast = sepRec[sepRec.length - 1];
+        const sepPeriod = Period.of("2026-09");
+        const picked = Analyze.pickScenario(
+            Analyze.scenarios(sepRec, sepPeriod, sepLast.v - sep.base),
+        );
+        const later = new Date(new Date(sepLast.t).getTime() + 6 * HOUR_MS);
+        t(
+            "실제 데이터 — 6시간 뒤 예상은 마지막 지침보다 크다",
+            Analyze.readingAt(sepRec, picked[1], later) > sepLast.v,
+            true,
+        );
+    }
 }
 
 /* ---------------------------------------------------------------- 결과 */

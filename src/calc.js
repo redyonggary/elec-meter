@@ -90,15 +90,20 @@ export const Season = {
         return CONFIG.summerMonths.includes(monthIndex + 1);
     },
 
+    /** 화면에 쓰는 계절 이름. 카드마다 따로 적으면 언젠가 서로 다르게 부릅니다. */
+    label(summer) {
+        return summer ? "하계" : "일반";
+    },
+
     /**
-     * 하계가 시작·종료되는 시각들.
-     * 검침 기간이 연말을 넘어갈 수 있어 앞뒤 1년씩 넉넉히 만들어 둡니다.
+     * fromYear ~ toYear 해마다 하계가 시작·종료되는 시각들.
+     * 검침 기간이 연말을 넘으면(12/15 ~ 1/15) 두 해의 경계가 모두 필요합니다.
      */
     boundaries(fromYear, toYear) {
         const first = Math.min(...CONFIG.summerMonths);
         const last = Math.max(...CONFIG.summerMonths);
         const out = [];
-        for (let y = fromYear - 1; y <= toYear + 1; y++) {
+        for (let y = fromYear; y <= toYear; y++) {
             out.push(new Date(y, first - 1, 1, 0, 0, 0)); // 하계 시작
             out.push(new Date(y, last, 1, 0, 0, 0)); // 하계 종료
         }
@@ -171,10 +176,15 @@ export const Usage = {
     /**
      * 요금 계산에 쓸, 계절 구간마다 채운 사용량.
      *
-     * 지침을 먼저 정수로 끊습니다. 한전은 계량기의 정수 지침만 보기 때문입니다 —
-     * 계량기가 5138.1 을 가리켜도 고지서의 "당월 지침" 은 5138 입니다.
-     * 소수를 그대로 빼면 5138.1 − 4768.3 = 369.8 → 369 kWh 가 되어
-     * 고지서의 370 kWh 와 어긋나고, 그만큼 요금도 틀어집니다.
+     * 한전은 계량기의 정수 지침만 봅니다 — 계량기가 5138.1 을 가리켜도 고지서의
+     * "당월 지침" 은 5138 입니다. 청구 kWh 는 floor(당월) − floor(전월) 이고,
+     * 소수를 그대로 빼면 5138.1 − 4768.3 = 369.8 → 369 kWh 가 되어 고지서의
+     * 370 kWh 와 어긋납니다.
+     *
+     * 그래서 전월 지침은 여기서 끊고, 당월 지침은 끊지 않은 채 넘깁니다 —
+     * 마지막 끊기는 Bill.calc 이 총량에 한 번만 합니다. 당월 쪽까지 미리 끊으면
+     * 마감까지 외삽할 때 출발점이 소수만큼 낮아져(5516.3 → 5516) 단계가 오르는
+     * 시점을 늦게 잡습니다. 미래의 지침은 실제 값에서 밀어야 맞습니다.
      *
      * 총 사용량을 구간의 "일수 비율" 로 나눕니다. 기록의 실제 시각대로 나누지
      * 않습니다 — 우리 기록이 더 정확한데도 그렇습니다.
@@ -188,17 +198,14 @@ export const Usage = {
      * 며칠이 지났는지와 무관합니다. 고지서가 그렇게 계산되므로, 달 중간에
      * 보는 "지금까지 기준 요금" 도 같은 비율이어야 마감까지 값이 튀지 않습니다.
      *
-     * 소수까지 필요한 곳(측정 기록 표의 구간 사용량·평균 전력)은
-     * interpolator 를 직접 써서 끊기 전 값을 봅니다.
+     * 끊기 전 값이 필요한 곳은 이 함수를 거치지 않습니다. 측정 기록 표는
+     * 지침을 그대로 빼고, 지난달 같은 시점 비교(Analyze.usedAt)는
+     * interpolator 를 직접 씁니다.
      */
     segments(base, readings, period, rate = null) {
-        const whole = readings.map((r) => ({ ...r, v: Math.floor(r.v) }));
         const segs = Season.split(period.start, period.end);
-        const at = this.interpolator(Math.floor(base), whole, period, rate);
-        const total = Math.max(
-            0,
-            at(period.end.getTime()) - at(period.start.getTime()),
-        );
+        const at = this.interpolator(base, readings, period, rate);
+        const total = Math.max(0, at(period.end.getTime()) - Math.floor(base));
         const days = segs.reduce((a, s) => a + s.days, 0);
         for (const s of segs) {
             s.kwh = (total * s.days) / days;
@@ -212,19 +219,38 @@ export const Usage = {
  * ============================================================ */
 
 /**
- * 원 미만 절사.
+ * 부동소수 찌꺼기 정리 — 소수 아홉째 자리에서 반올림합니다.
  *
- * 곧바로 Math.floor 하면 부동소수 찌꺼기에 1원을 잃습니다. 120 원짜리만
- * 127 kWh 를 나눠 더하면 15,240 이어야 하는데 15,239.999999999998 로
- * 들어오는 식입니다 — 2026년 9월분 일수 비율에서 실제로 다섯 군데 걸렸습니다.
- * 소수 여섯째 자리에서 먼저 정리한 뒤 버립니다. 원 단위 요금에 그보다
- * 가는 끝수가 의미를 가질 일은 없습니다.
+ * 일수 비율로 나눴다 더하면 정확히 15,240 이어야 할 금액이 15,239.999999999998,
+ * 정확히 21 이어야 할 사용량이 21.000000000000004 로 들어옵니다. 그대로 끊거나
+ * 견주면 1원을 잃거나 단계가 하나 올라갑니다. 2026년 9월분 일수 비율에서 금액
+ * 다섯 군데를, 다른 일수 분할에서 상한 정각의 단계 판정 열일곱 군데를 실제로
+ * 찾았습니다. kWh·원 단위에 그보다 가는 끝수가 의미를 가질 일은 없습니다.
  */
-const floorWon = (v) => Math.floor(Math.round(v * 1e6) / 1e6);
+const tidy = (v) => Math.round(v * 1e9) / 1e9;
+
+/** 원 미만 절사 — 찌꺼기를 먼저 걷어 내야 1원을 잃지 않습니다. */
+const floorWon = (v) => Math.floor(tidy(v));
 
 export const Bill = {
+    /** 가장 높은 단계 (0부터 셉니다 — 단계가 셋이면 2) */
+    TOP_STAGE: CONFIG.baseFee.length - 1,
+
     tiersFor(summer) {
         return summer ? CONFIG.tiers.summer : CONFIG.tiers.normal;
+    },
+
+    /**
+     * 그 구간에 적용할 누진 상한 — 일수 비율로 나눈 뒤 정수 kWh 로 반올림.
+     *
+     * 요금 계산과 「계절 구분」 표가 함께 씁니다. 각자 식을 두면 곱하는 순서만
+     * 달라도(v·d/T 와 v·(d/T)) .5 경계에서 한쪽만 올라가, 기준값을 넣는 순간
+     * 표의 상한이 바뀌어 보입니다.
+     */
+    tiersAt(summer, days, totalDays) {
+        return this.tiersFor(summer).map((v) =>
+            Math.round((v * days) / totalDays),
+        );
     },
 
     /** 사용량이 속하는 누진 단계 (0·1·2 — 화면에는 +1 해서 1~3단계로 보입니다) */
@@ -236,8 +262,8 @@ export const Bill = {
 
     /**
      * 명세서에 찍을 단계별 내역 [{ stage, qty, rate, amount }].
-     * 요금 합계도 이 내역을 더해서 냅니다 — 화면에 보이는 줄과
-     * 실제 청구액이 어긋날 일이 없도록 계산 경로를 하나로 둡니다.
+     * 요금 합계도 이 내역을 더한 뒤 원 미만을 버려 냅니다 — 계산 경로를
+     * 하나로 두어, 화면의 산출 줄과 청구액의 차이가 절사 몫뿐이게 합니다.
      */
     energyRows(kwh, tier) {
         const R = CONFIG.unitRate;
@@ -268,7 +294,7 @@ export const Bill = {
      * 각 계절의 일수 비율로 나눠 적용합니다. 그래서 구간마다 weight 를
      * 곱한 상한으로 따로 계산한 뒤 합칩니다.
      *
-     * 나눈 상한은 정수 kWh 로 반올림합니다(아래 tier). 시행세칙 제62조⑤2가 가
+     * 나눈 상한은 정수 kWh 로 반올림합니다(Bill.tiersAt). 시행세칙 제62조⑤2가는
      * "조정후의 단계별 요금적용전력량 = 별표1의 단계별 요금적용전력량 ×
      * (일수계산 대상일수 / 월력일수)" 라고만 정하고 끝수는 말하지 않는데,
      * 약관 제7조① 이 "계산단위 미만의 끝수는 계산단위 이하 첫째자리에서
@@ -282,7 +308,7 @@ export const Bill = {
     calc(segs) {
         const totalDays = segs.reduce((a, s) => a + s.days, 0);
         const rawTotal = segs.reduce((a, s) => a + s.kwh, 0);
-        const kwh = Math.floor(rawTotal); // 청구는 정수 kWh 로 끊습니다
+        const kwh = Math.floor(tidy(rawTotal)); // 청구는 정수 kWh 로 끊습니다
         // 구간별 사용량도 같은 비율로 줄여야 구간 합이 청구 kWh 와 맞습니다.
         const scale = rawTotal > 0 ? kwh / rawTotal : 0;
 
@@ -291,27 +317,17 @@ export const Bill = {
         let energyRaw = 0;
 
         const detail = segs.map((s) => {
-            const weight = s.days / totalDays;
-            const tier = this.tiersFor(s.summer).map((v) =>
-                Math.round(v * weight),
-            );
-            const k = s.kwh * scale;
+            const tier = this.tiersAt(s.summer, s.days, totalDays);
+            const k = tidy(s.kwh * scale);
             const stage = this.stageOf(k, tier);
-            const base = CONFIG.baseFee[stage] * weight;
+            const base = (CONFIG.baseFee[stage] * s.days) / totalDays;
             const rows = this.energyRows(k, tier);
-            const energy = rows.reduce((a, r) => a + r.amount, 0);
 
             baseRaw += base;
-            energyRaw += energy;
-            return {
-                ...s,
-                kwh: k,
-                tier,
-                stage,
-                baseFee: base,
-                energyFee: energy,
-                rows,
-            };
+            energyRaw += rows.reduce((a, r) => a + r.amount, 0);
+            /* 구간 금액은 원 미만까지 그대로입니다 — 청구서의 baseFee 와 헷갈리지
+               않도록 이름을 달리 둡니다. 전력량은 rows 에 줄마다 있습니다. */
+            return { ...s, kwh: k, tier, stage, baseRaw: base, rows };
         });
 
         /*
@@ -352,30 +368,30 @@ export const Bill = {
         const main = detail.reduce((a, b) => (a.kwh >= b.kwh ? a : b));
 
         /*
-         * 다음 단계까지 앞으로 더 쓸 수 있는 양 — 총 사용량 기준입니다.
+         * 다음 단계가 시작되는 지침까지 계량기가 더 돌아야 하는 양(kWh).
          *
-         * 대표 구간의 여유(상한 − 그 구간 사용량)를 그대로 쓰면 안 됩니다.
-         * 사용량은 일수 비율로 나뉘므로, 총 10 kWh 를 더 써도 대표 구간에는
-         * 그중 weight 만큼만(예: 17/31 = 5.5 kWh) 들어갑니다. 구간 안의 여유를
-         * 그대로 내놓으면 실제로 쓸 수 있는 양보다 적게 말하게 됩니다 —
-         * 2026년 9월분에서 39.7 kWh 라고 했지만 참값은 72.4 kWh 였습니다.
+         * 청구 kWh 가 K 이면 대표 구간에는 K × (구간 일수 / 기간 일수) 가
+         * 들어가고, 그것이 상한을 넘는 첫 정수 K 에서 단계가 바뀝니다.
+         * 그 K 가 floor(상한 × 기간 일수 / 구간 일수) + 1 입니다. 거기서 지금
+         * 총량을 빼면 앞으로 쓸 수 있는 양이 나옵니다 — 끊기 전 값에서 빼므로
+         * 계량기 눈금 그대로의 차이입니다.
          *
-         * weight 로 나누면 총량으로 돌아옵니다. 대표 구간이 상한에 닿는 총
-         * 사용량은 상한/weight 이고, 거기서 지금 사용량을 뺀 값입니다.
-         * 계절이 섞이지 않은 달은 weight 가 1 이라 예전과 같습니다.
+         * 예전에는 "상한 − 구간 사용량" 이었습니다. 총 10 kWh 를 더 써도 대표
+         * 구간에는 일부만 들어가므로 실제보다 적게 말했고(2026년 9월분 39.7 ↔
+         * 72.4 kWh), 고친 뒤에도 "상한에 닿는 곳" 까지를 재서 사용량이 상한과
+         * 같은 달에 0 이 되었습니다 — 화면은 "1단계" 옆에 "이미 2단계 구간입니다"
+         * 를 띄웠습니다. 넘는 첫 kWh 까지를 재면 언제나 0 보다 큽니다.
          *
-         * Outlook.project 의 remain 과 같은 것을 가리킵니다. 그쪽은 Bill.calc 을
-         * 이분 탐색해 얻고 이쪽은 곧바로 풉니다. 청구 kWh 를 정수로 끊기 때문에
-         * 둘은 1 kWh 안쪽에서 어긋날 수 있습니다 — 이쪽은 끊긴 정수에서,
-         * 저쪽은 끊기 전 값에서 재기 때문입니다. 한 화면에 같이 나오는 일이
-         * 없어서 그대로 둡니다. 그보다 크게 벌어지면 둘 중 하나가 틀린
-         * 것이므로 test.mjs 가 지킵니다.
-         *
-         * 화면은 전망이 있으면 remain 을, 없으면(마감된 달) 이 값을 씁니다.
+         * Outlook.project 의 remain 과 같은 값입니다. 그쪽은 Bill.calc 을 이분
+         * 탐색해 얻고 이쪽은 곧바로 풉니다 — 두 길이 같은 답을 내는지를
+         * test.mjs 가 지킵니다. 화면은 전망이 있으면 remain 을, 없으면(마감된 달)
+         * 이 값을 씁니다.
          */
         const headroom =
-            main.stage < 2
-                ? ((main.tier[main.stage] - main.kwh) * totalDays) / main.days
+            main.stage < this.TOP_STAGE
+                ? Math.floor((main.tier[main.stage] * totalDays) / main.days) +
+                  1 -
+                  rawTotal
                 : null;
 
         return {
@@ -397,7 +413,7 @@ export const Bill = {
             total, // 실제 청구금액 (전기요금 + TV수신료)
             stage: main.stage,
             mainSummer: main.summer, // 대표 구간이 어느 계절인지 — 화면 표시에 씁니다
-            headroom, // 다음 단계까지 남은 총 사용량 (최고 단계면 null)
+            headroom, // 다음 단계가 시작될 때까지 남은 양 (최고 단계면 null)
         };
     },
 };
@@ -405,11 +421,15 @@ export const Bill = {
 /* ============================================================
  * 전망 — 지금 속도가 이어지면 무슨 일이 일어나는가
  *
- * 누진 상한은 계절 일수로 안분되므로 "총 사용량 몇 kWh 에서 넘는가" 를
- * 손으로 풀기 어렵습니다. 근사식을 따로 세우면 Bill.calc 과 답이 갈라지므로,
- * 검증된 Bill.calc 을 그대로 두고 사용 속도 축에서 이분 탐색해 되묻습니다.
- * 요금 규칙이 바뀌어도 이쪽은 손댈 것이 없다는 것이 이 방식의 값어치입니다.
- * 한 번에 수십 회 계산하지만 구간이 두어 개뿐이라 체감되지 않습니다.
+ * "이 속도로 가면 언제 넘는가" 는 Bill.calc 을 사용 속도 축에서 이분 탐색해
+ * 되묻습니다. 요금 규칙이 바뀌어도 이쪽은 손댈 것이 없다는 것이 이 방식의
+ * 값어치입니다. 한 번에 수십 회 계산하지만 구간이 두어 개뿐이라 체감되지 않습니다.
+ *
+ * Bill.calc 의 headroom 은 같은 경계를 곧바로 풀어 냅니다. 두 길이 같은 답을
+ * 내는지는 test.mjs 가 지킵니다 — 한쪽이 틀리면 다른 쪽과 갈라집니다.
+ *
+ * 모든 사용량은 "기준값(전월 지침)부터 계량기가 돈 양" 입니다. 화면의
+ * 현재 사용량·그래프 실제선과 같은 자로 재야 한도선과 남은 양이 맞습니다.
  *
  * 층은 셋입니다.
  *   of()              화면이 그대로 쓸 한 벌 (근거·속도까지 포함)
@@ -418,11 +438,14 @@ export const Bill = {
  * ============================================================ */
 export const Outlook = {
     BISECT: 40,
-    TOP_STAGE: CONFIG.baseFee.length - 1,
+    TOP_STAGE: Bill.TOP_STAGE,
 
     /**
      * 이 단계로 기간을 마치기 위해 앞으로 낼 수 있는 최대 속도(kW).
-     * 0 이면 지금 멈춰도 이미 넘은 상태, null 이면 최고 단계라 따질 것이 없음.
+     *
+     *   0         지금 멈춰도 이미 넘은 상태
+     *   Infinity  남은 시간 안에는 어떤 속도로도 넘지 못함
+     *   null      최고 단계라 따질 것이 없음
      */
     maxRateForStage(base, readings, period, stage) {
         if (stage >= this.TOP_STAGE) return null;
@@ -444,10 +467,17 @@ export const Outlook = {
          */
         if (stageOf(0) > stage) return 0;
 
+        /*
+         * 넘는 지점까지 넓혀 갑니다. 512 kW 로도 못 넘으면 남은 시간이 그만큼
+         * 짧은 것입니다(계약전력 3 kW 집이 낼 수 없는 속도). 그때는 null 이 아니라
+         * Infinity 를 돌려줍니다 — 예전에는 null 이라 최고 단계와 구분되지
+         * 않아서, 매달 14일 23:59 에 마지막 지침을 넣으면 몇 분 동안
+         * "가장 높은 2단계입니다" 가 떴습니다.
+         */
         let lo = 0;
-        let hi = 1; // kW — 넘는 지점까지 넓혀 갑니다
+        let hi = 1;
         while (hi < 1000 && stageOf(hi) <= stage) hi *= 2;
-        if (hi >= 1000) return null; // 사실상 제한 없음
+        if (hi >= 1000) return Infinity;
 
         for (let i = 0; i < this.BISECT; i++) {
             const mid = (lo + hi) / 2;
@@ -457,9 +487,22 @@ export const Outlook = {
         return lo;
     },
 
-    /** 그 속도로 갈 때의 마감 예상 총 사용량(kWh). 한도선의 높이가 됩니다. */
+    /**
+     * 그 속도로 갈 때 마감까지 기준값부터 쓰게 될 양(kWh). 한도선의 높이가 됩니다.
+     *
+     * Bill.calc 의 rawTotal 을 그대로 쓰면 안 됩니다. 그쪽은 전월 지침을 끊은
+     * 값(5138)에서 재고, 화면은 끊기 전 값(5138.1)에서 잽니다. 그대로 쓰면
+     * 한도선이 실제선보다 소수만큼 위에 그려지고 남은 양도 그만큼 부풀었습니다.
+     */
     totalAt(base, readings, period, rate) {
-        return Bill.calc(Usage.segments(base, readings, period, rate)).rawTotal;
+        return (
+            Usage.interpolator(
+                base,
+                readings,
+                period,
+                rate,
+            )(period.end.getTime()) - base
+        );
     },
 
     /**
@@ -490,8 +533,6 @@ export const Outlook = {
             stage,
             from,
         );
-        if (!projected) return null;
-
         return { ...projected, basis, rate, perDay: rate * 24 };
     },
 
@@ -499,10 +540,12 @@ export const Outlook = {
      * 이 속도가 이어진다고 볼 때의 전망 — 화면 세 곳(경고·예측·그래프)이
      * 모두 이 하나를 씁니다. 각자 계산하면 같은 질문에 다른 답이 나옵니다.
      *
-     *   limit   현재 단계로 마칠 수 있는 최대 총 사용량 (그래프의 한도선)
+     *   limit   현재 단계로 마칠 수 있는 최대 사용량 (그래프의 한도선)
      *   remain  거기까지 남은 양
      *   at      그 지점에 닿는 시각 (마감 뒤면 null)
+     *   locked  남은 시간 안에는 단계가 바뀔 수 없음 — 이때 위 셋은 비어 있습니다
      *
+     * used 는 기준값부터 마지막 기록까지 쓴 양입니다(totalAt 과 같은 자).
      * 기준 시점은 마지막 기록입니다. 화면의 다른 숫자들과 같은 시점을 봐야
      * "현재 사용량" 과 "남은 양" 이 서로 어긋나지 않습니다.
      */
@@ -520,27 +563,30 @@ export const Outlook = {
          * 무관한 것(이대로 가면 얼마나 쓰는가)은 그대로 돌려줍니다.
          */
         const top = maxRate == null;
-        const limit = top
-            ? null
-            : this.totalAt(base, readings, period, maxRate);
-        const remain = top ? null : limit - used;
+        const locked = maxRate === Infinity;
+        const bounded = !top && !locked;
+        const limit = bounded
+            ? this.totalAt(base, readings, period, maxRate)
+            : null;
+        const remain = bounded ? limit - used : null;
 
         let at = null;
         let daysLeft = null;
-        if (!top && remain > 0 && rate > 0) {
+        if (bounded && remain > 0 && rate > 0) {
             const hours = remain / rate;
             const t = new Date(from.getTime() + hours * HOUR_MS);
             if (t <= period.end) {
                 at = t;
                 daysLeft = hours / 24;
             }
-        } else if (!top && remain <= 0) {
+        } else if (bounded && remain <= 0) {
             daysLeft = 0;
         }
         return {
             topStage: top,
+            locked,
             maxRate,
-            perDayAllowed: top ? null : maxRate * 24,
+            perDayAllowed: bounded ? maxRate * 24 : null,
             limit,
             remain,
             at,
@@ -555,11 +601,21 @@ export const Outlook = {
 export const Analyze = {
     /**
      * 기록마다 직전 대비 증가량·경과 시간·평균 전력을 덧붙입니다.
-     * 첫 기록은 비교 대상이 없어 증가량 관련 값이 모두 비어 있습니다.
+     * 첫 기록은 앞선 기록이 없어 증가량 관련 값이 비어 있습니다.
+     *
+     * backward 는 "지침이 줄어든 줄" 입니다. 첫 기록은 기준값과 견줍니다 —
+     * 기준값보다 작은 첫 기록도 틀린 값이기 때문입니다. 예전에는 경고는
+     * 기준값과 견주고 표의 빨간 줄은 증가량으로만 칠해서, "빨갛게 표시된
+     * 줄을 확인하라" 는데 빨간 줄이 없는 일이 있었습니다.
      */
     rows(base, readings) {
         return readings.map((r, i) => {
-            const row = { ...r, used: base == null ? null : r.v - base };
+            const before = i === 0 ? base : readings[i - 1].v;
+            const row = {
+                ...r,
+                used: base == null ? null : r.v - base,
+                backward: before != null && r.v < before,
+            };
             if (i === 0) return row;
 
             const prev = readings[i - 1];
@@ -576,16 +632,10 @@ export const Analyze = {
 
     /**
      * 지침이 줄어든 지점의 개수. 계량기는 되돌아가지 않으므로
-     * 하나라도 있으면 입력이 잘못됐다는 뜻입니다.
+     * 하나라도 있으면 입력이 잘못됐다는 뜻입니다. 판정은 rows 의 것을 셉니다.
      */
     backwardCount(base, readings) {
-        let prev = base;
-        let n = 0;
-        for (const r of readings) {
-            if (prev != null && r.v < prev) n++;
-            prev = r.v;
-        }
-        return n;
+        return this.rows(base, readings).filter((r) => r.backward).length;
     },
 
     /** 기간 시작부터 ms 시점까지 쓴 양(kWh). 지난달 같은 시점과 견줄 때 씁니다. */
@@ -598,28 +648,27 @@ export const Analyze = {
     },
 
     /**
-     * 한 달치 요약 — 월별 이력 표에 쓰입니다.
+     * 한 달치 요약 — 월별 이력 표와, 지금 보는 달의 현황이 함께 씁니다.
+     * readings 는 시각 순으로 정렬된 것을 받습니다(스토어가 그렇게 줍니다).
+     * 기준값이나 기록이 없으면 null — 사용량이 정의되지 않습니다.
      * closed 는 검침이 끝난 달인지 (진행 중이면 값이 더 늘어납니다).
      */
-    summary(key, month, now) {
+    summary(key, base, readings, now) {
         const period = Period.of(key);
-        const readings = month.rec
-            .slice()
-            .sort((a, b) => new Date(a.t) - new Date(b.t));
         const last = readings[readings.length - 1];
-        if (month.base == null || !last) return null;
+        if (base == null || !last) return null;
 
-        const bill = Bill.calc(Usage.segments(month.base, readings, period));
+        const bill = Bill.calc(Usage.segments(base, readings, period));
+        const used = last.v - base;
         const hours = Math.max(0, (new Date(last.t) - period.start) / HOUR_MS);
 
         return {
             key,
             period,
             bill,
-            used: last.v - month.base,
-            perDay: hours > 0 ? ((last.v - month.base) / hours) * 24 : null,
-            closed: now >= period.end,
-            count: readings.length,
+            used,
+            perDay: hours > 0 ? (used / hours) * 24 : null,
+            closed: Period.isClosed(key, now),
         };
     },
 

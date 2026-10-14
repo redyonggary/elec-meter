@@ -14,14 +14,19 @@ const emit = defineEmits(["go"]);
 /** 한 달뿐이면 견줄 것이 없습니다 */
 const show = computed(() => props.history.rows.length >= 2);
 
+/* 방향은 찍을 숫자(반올림한 %)로 정합니다. 반올림 전 값으로 정하면
+   0.3% 차이가 "0% 많습니다" 로 나옵니다. */
 const compareText = computed(() => {
     const c = props.history.compare;
     if (!c) return "";
-    const dir = c.diffPct > 0 ? "많습니다" : "적습니다";
+    const pct = Math.round(c.diffPct);
+    const tail =
+        pct === 0
+            ? "비슷합니다."
+            : `${Math.abs(pct)}% ${pct > 0 ? "많습니다" : "적습니다"}.`;
     return (
         `${Period.label(c.prevKey)} 같은 시점(${c.days.toFixed(1)}일차)에는 ` +
-        `${fmt.kwh(c.then)} kWh 였습니다 — 지금 ${fmt.kwh(c.nowUsed)} kWh 로 ` +
-        `${Math.abs(c.diffPct).toFixed(0)}% ${dir}.`
+        `${fmt.kwh(c.then)} kWh 였습니다 — 지금 ${fmt.kwh(c.nowUsed)} kWh 로 ${tail}`
     );
 });
 </script>
@@ -52,7 +57,9 @@ const compareText = computed(() => {
                                 {{ Period.label(r.key) }}
                             </button>
                         </td>
-                        <td>{{ fmt.kwh(r.used) }}</td>
+                        <!-- 옆 칸의 요금을 낸 그 kWh 입니다(고지서의 "당월 사용량").
+                             끊기 전 지침 차(369.8)를 두면 370 kWh 요금 옆에 369.8 이 섭니다. -->
+                        <td>{{ r.bill.kwh }}</td>
                         <td>{{ fmt.won(r.bill.total) }}</td>
                         <td>{{ r.bill.stage + 1 }}단계</td>
                         <td>

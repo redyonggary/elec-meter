@@ -3,11 +3,18 @@
 import { computed } from "vue";
 import { CONFIG } from "../config.js";
 import { fmt } from "../util.js";
+import { Season } from "../calc.js";
 import StatCard from "./StatCard.vue";
 
 const props = defineProps({ view: { type: Object, required: true } });
 
 const mixed = computed(() => props.view.segments.length > 1);
+
+const usedText = computed(() => {
+    const { used, bill, periodOpen } = props.view;
+    if (used == null) return "-";
+    return periodOpen ? fmt.kwh(used) : String(bill.kwh);
+});
 
 /**
  * 계절이 섞이면 단계가 구간마다 다릅니다. 화면에는 하나만 보여야 하므로
@@ -17,9 +24,7 @@ const mixed = computed(() => props.view.segments.length > 1);
 const stage = computed(() => {
     const bill = props.view.bill;
     if (!bill) return "-";
-    const where = mixed.value
-        ? ` · ${bill.mainSummer ? "하계" : "일반"} 기준`
-        : "";
+    const where = mixed.value ? ` · ${Season.label(bill.mainSummer)} 기준` : "";
     return `${bill.stage + 1}단계${where}`;
 });
 
@@ -81,18 +86,20 @@ const alerts = computed(() => {
     }
 
     /* 남은 양은 전망에서 가져옵니다. bill.headroom 은 마감된 달처럼 전망이
-       없을 때만 쓰는 대비책입니다 — 둘은 같은 것을 가리키고 1 kWh 안쪽에서만
-       어긋납니다(calc.js 의 headroom 주석 참고). */
+       없을 때 쓰는 같은 값입니다(두 길로 구해 같은지 test.mjs 가 봅니다).
+
+       속도를 알면 "며칠 안에 닿는가" 로만 판단합니다. 이 속도로는 마감 전에
+       닿지 않는데 남은 kWh 가 작다는 이유로 경고하면, 하루 0.2 kWh 쓰는 달에
+       "16 kWh 남았습니다" 가 뜹니다. kWh 로 보는 것은 속도를 모를 때뿐입니다. */
     const room = out ? out.remain : bill && bill.headroom;
-    const near =
-        out && out.daysLeft != null
-            ? out.daysLeft <= CONFIG.headroomWarnDays // 속도를 알면 남은 날로
-            : room != null && room <= CONFIG.headroomWarnKwh; // 모르면 남은 양으로
+    const near = out
+        ? out.daysLeft != null && out.daysLeft <= CONFIG.headroomWarnDays
+        : room != null && room <= CONFIG.headroomWarnKwh;
     if (bill && room != null && near) {
         list.push(
             room <= 0
                 ? `이미 ${bill.stage + 2}단계 구간입니다.`
-                : `다음 누진단계까지 ${fmt.kwh(room)} kWh 남았습니다.${tierEta.value}`,
+                : `다음 누진 단계까지 ${fmt.kwh(room)} kWh 남았습니다.${tierEta.value}`,
         );
     }
     return list;
@@ -103,9 +110,13 @@ const alerts = computed(() => {
     <section class="card">
         <h2>현황</h2>
         <div class="stats">
+            <!-- 마감된 달은 고지서와 같은 청구 kWh(정수로 끊은 값)를 보여 줍니다.
+                 같은 화면의 「마감 예측」·「요금 상세」·월별 이력이 모두 그 값이라,
+                 여기만 끊기 전 지침 차(369.8)를 두면 한 화면에 사용량이 둘이 됩니다.
+                 진행 중인 달은 끊기 전 값이 더 정확한 진행 상황입니다. -->
             <StatCard
-                label="현재 사용량"
-                :value="view.used == null ? '-' : fmt.kwh(view.used)"
+                :label="view.periodOpen ? '현재 사용량' : '사용량'"
+                :value="usedText"
                 unit="kWh"
                 highlight
             />
@@ -115,7 +126,7 @@ const alerts = computed(() => {
                 unit="kWh/일"
             />
             <StatCard
-                label="현재까지 요금"
+                :label="view.periodOpen ? '현재까지 요금' : '청구금액'"
                 :value="view.bill ? fmt.won(view.bill.total) : '-'"
             />
             <StatCard label="누진 단계" :value="stage" />

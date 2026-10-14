@@ -51,14 +51,15 @@ const PLOT_W = computed(() => W - PAD.value.l - PAD.value.r);
 const PLOT_H = computed(() => H.value - PAD.value.t - PAD.value.b);
 
 const chart = computed(() => {
-    const { base, readings, period, now, bill, out, ready } = props.view;
+    const { base, readings, period, segments, now, bill, out, ready } =
+        props.view;
     if (!ready) return null;
 
     const rate = out ? out.rate : null;
-    /* maxRate 가 0 이어도(지금 멈춰도 넘는 상태) 한도선은 그려야 합니다 —
-       실제선 아래에 그어져서 "이미 넘었다" 가 눈에 보입니다. 참·거짓으로
-       보면 0 이 걸러져 그 순간에만 선이 사라집니다. */
-    const limit = out && out.maxRate != null ? out.limit : null;
+    /* 한도는 실제선과 같은 자("기준값부터 쓴 양")로 옵니다. 최고 단계이거나
+       마감이 코앞이라 넘을 수 없을 때는 비어 있어 선을 긋지 않습니다.
+       0 일 수는 있으므로(지금 멈춰도 넘는 상태) 참·거짓이 아니라 null 로 봅니다. */
+    const limit = out ? out.limit : null;
 
     const t0 = period.start.getTime();
     const t1 = period.end.getTime();
@@ -100,16 +101,19 @@ const chart = computed(() => {
         }),
         /* 구간마다 이름을 답니다. 예전에는 경계선이 있는 구간에만 달아서
            왼쪽 절반이 무슨 계절인지 알 수 없었습니다. */
-        seasons: Season.split(period.start, period.end).map((s, i) => ({
+        seasons: segments.map((s, i) => ({
             x: x(s.from),
             divider: i > 0,
-            label: s.summer ? "하계" : "일반",
+            label: Season.label(s.summer),
         })),
+        /* 라벨은 그 단계로 마칠 수 있는 가장 큰 청구 kWh 입니다. 선의 높이는
+           넘기 직전(200.99…)이라 반올림하면 "201 kWh" 가 되는데, 201 kWh 는
+           이미 다음 단계입니다. 꼬리말의 상한(200)과도 어긋났습니다. */
         limit:
-            limit != null && limit <= yMax
+            limit != null
                 ? {
                       y: y(limit),
-                      label: `${bill.stage + 1}단계 한도 ${Math.round(limit)} kWh`,
+                      label: `${bill.stage + 1}단계 상한 ${Math.floor(limit)} kWh`,
                   }
                 : null,
         nowX: now >= period.start && now <= period.end ? x(now) : null,

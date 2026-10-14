@@ -20,21 +20,26 @@ export const fmt = {
     won: (n) => Math.round(n).toLocaleString("ko-KR") + "원",
 
     /**
-     * 산출 내역용 — 원 미만이 있으면 소수 첫째 자리까지 (9,075.5원).
+     * 산출 내역용 — 원 미만이 있으면 언제나 소수 두 자리 (9,075.50원).
      *
      * 계절이 섞인 달은 구간 금액이 877.42 · 9,075.50 처럼 원 미만을 달고 나옵니다.
-     * won 으로 반올림해 찍으면 줄을 더한 값이 고지서 금액보다 1원 커져서
-     * (877 + 723 은 맞지만 9,076 + 17,320 … 은 56,996) 어디서 틀렸는지
-     * 찾게 됩니다. 소수를 보여 주면 56,995.8 이 56,995 로 절사되는 것이
-     * 그대로 보입니다. 청구 금액 자체는 언제나 won 으로 찍습니다.
+     * won 으로 반올림해 찍으면 줄을 더한 값이 청구 금액보다 1원 커져서
+     * (9,076 + 17,320 … = 56,996, 청구는 56,995) 어디서 틀렸는지 찾게 됩니다.
+     *
+     * 한 자리로는 모자랐습니다. 2,331.99 가 2,332.0 이 되어 정수처럼 찍히면 같은
+     * 일이 납니다 — 7·9월분 1~900 kWh 에서 22건이었습니다. 원 미만이 있는지는
+     * 반올림하기 전 값으로 정하고(찌꺼기 1e-6 은 정수로 봅니다), 있으면 두 자리를
+     * 다 보여 줍니다. 청구 금액 자체는 언제나 won 으로 찍습니다.
      */
     wonDetail: (n) => {
-        const v = Math.round(n * 10) / 10;
+        const whole = Math.abs(n - Math.round(n)) < 1e-6;
         return (
-            v.toLocaleString("ko-KR", {
-                minimumFractionDigits: Number.isInteger(v) ? 0 : 1,
-                maximumFractionDigits: 1,
-            }) + "원"
+            (whole
+                ? Math.round(n).toLocaleString("ko-KR")
+                : n.toLocaleString("ko-KR", {
+                      minimumFractionDigits: 2,
+                      maximumFractionDigits: 2,
+                  })) + "원"
         );
     },
 
@@ -46,26 +51,26 @@ export const fmt = {
      */
     signed: (n) => (n > 0 ? "+" : "") + n.toFixed(1),
 
+    /*
+     * 날짜는 화면 어디서나 "3/15" 한 가지로 씁니다. 시각이 붙으면 "3/15 14:30",
+     * 해가 필요하면 "2026/3/15 14:30". 예전에는 같은 화면에 "7/15 ~ 8/14" 와
+     * "08-14 23:59" 와 "2026-09-15 07:45" 가 섞여 있었습니다.
+     */
+
     /** 3/15 */
     date: (d) => `${d.getMonth() + 1}/${d.getDate()}`,
 
-    /** 03-15 14:30 */
+    /** 3/15 14:30 */
     dateTime: (v) => {
         const d = new Date(v);
-        return (
-            `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ` +
-            `${pad(d.getHours())}:${pad(d.getMinutes())}`
-        );
+        return `${fmt.date(d)} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
     },
 
-    /** 2026-03-15 14:30 */
+    /** 2026/3/15 14:30 */
     stamp: (iso) => {
         if (!iso) return "-";
         const d = new Date(iso);
-        return (
-            `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ` +
-            `${pad(d.getHours())}:${pad(d.getMinutes())}`
-        );
+        return `${d.getFullYear()}/${fmt.dateTime(d)}`;
     },
 
     /** <input type="date"> 용 — 2026-08-23 */
@@ -75,12 +80,17 @@ export const fmt = {
     /** 시각 입력칸용 — 24시간제 14:30 */
     timeInput: (d) => `${pad(d.getHours())}:${pad(d.getMinutes())}`,
 
-    /** 경과 시간을 분·시간·일 중 읽기 좋은 단위로 (10분과 3일을 같은 단위로 쓰면 안 읽힙니다) */
+    /**
+     * 경과 시간을 분·시간·일 중 읽기 좋은 단위로 (10분과 3일을 같은 단위로 쓰면 안 읽힙니다).
+     * 단위는 찍을 숫자(반올림한 값)로 고릅니다 — 반올림 전 값으로 고르면
+     * 59.7분이 "60분", 47.96시간이 "48.0시간" 으로 나옵니다.
+     */
     duration: (ms) => {
-        const h = ms / HOUR_MS;
-        if (h < 1) return Math.round(ms / 60000) + "분";
+        const min = Math.round(ms / 60000);
+        if (min < 60) return min + "분";
+        const h = Math.round((ms / HOUR_MS) * 10) / 10;
         if (h < 48) return h.toFixed(1) + "시간";
-        return (h / 24).toFixed(1) + "일";
+        return (ms / DAY_MS).toFixed(1) + "일";
     },
 };
 

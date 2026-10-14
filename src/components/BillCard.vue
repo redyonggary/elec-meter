@@ -27,7 +27,7 @@ const sections = computed(() => {
         lines: [
             {
                 label: `기본요금 (${s.stage + 1}단계${b.mixed ? ` × ${s.days}/${b.totalDays}일` : ""})`,
-                value: fmt.wonDetail(s.baseFee),
+                value: fmt.wonDetail(s.baseRaw),
             },
             ...s.rows.map((r) => ({
                 label: `전력량요금 ${r.stage}단계 (${fmt.kwh(r.qty)} × ${r.rate.toFixed(1)})`,

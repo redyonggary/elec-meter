@@ -34,6 +34,9 @@
     --info-line: rgba(77, 163, 255, 0.25);
     /* 표가 잘렸음을 알리는 양끝 그림자 */
     --edge: rgba(0, 0, 0, 0.45);
+    /* 강조색(--acc·--ok·--bad)을 바탕으로 깐 글자. 어두운 쪽 강조색은 밝아서
+       흰 글자가 2.3~3.8:1 로 읽히지 않습니다. 어두운 글자는 5.0~8.1:1 입니다. */
+    --on-acc: #0f1116;
 
     --r: 10px;
     --r2: 8px;
@@ -62,6 +65,7 @@
     --l-info-bg: rgba(26, 115, 232, 0.07);
     --l-info-line: rgba(26, 115, 232, 0.25);
     --l-edge: rgba(0, 0, 0, 0.16);
+    --l-on-acc: #fff;
 }
 
 /* 시스템이 밝을 때. "어둡게" 를 골라 두었으면 건너뜁니다. */
@@ -88,6 +92,7 @@
         --info-bg: var(--l-info-bg);
         --info-line: var(--l-info-line);
         --edge: var(--l-edge);
+        --on-acc: var(--l-on-acc);
     }
 }
 
@@ -114,6 +119,7 @@
     --info-bg: var(--l-info-bg);
     --info-line: var(--l-info-line);
     --edge: var(--l-edge);
+    --on-acc: var(--l-on-acc);
 }
 
 /* ============================================================
@@ -212,15 +218,14 @@ button:hover {
     border-color: var(--acc);
 }
 button:focus-visible,
-input:focus-visible,
-select:focus-visible {
+input:focus-visible {
     outline: 2px solid var(--acc);
     outline-offset: 1px;
 }
 button.primary {
     background: var(--acc);
     border-color: var(--acc);
-    color: #fff;
+    color: var(--on-acc);
     font-weight: 600;
 }
 button.danger {
@@ -245,8 +250,7 @@ button.linkish:hover {
     text-decoration: underline;
 }
 
-input,
-select {
+input {
     font: inherit;
     /* iOS 는 입력칸 글자가 16px 미만이면 탭할 때 화면을 확대하고 그대로 둡니다.
        계량기 앞에서 값을 넣을 때마다 겪는 일이라, 여기만 본문보다 크게 둡니다. */
@@ -257,15 +261,10 @@ select {
     border-radius: 7px;
     padding: 7px 9px;
 }
-input:focus,
-select:focus {
+input:focus {
     outline: none;
     border-color: var(--acc);
 }
-input[type="number"] {
-    width: 130px;
-}
-
 /* 앱이 최근 속도로 찍어 준 예상 지침.
    계량기를 보고 넣은 값과 눈으로 구분되어야 합니다 — 예상값은 그럴듯해서
    실수로 그대로 저장해도 티가 나지 않기 때문입니다. 한 글자라도 고치면
@@ -279,9 +278,6 @@ input.guess {
     gap: 8px;
     flex-wrap: wrap;
     align-items: flex-end;
-}
-.row + .row {
-    margin-top: 10px;
 }
 .field {
     display: flex;
@@ -341,8 +337,42 @@ input.time {
 /* ============================================================
    통계 카드
    ============================================================ */
+.stats {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+    gap: 10px;
+}
+/* 긴 값이 들어가는 칸. auto-fit 이라 좁으면 한 줄씩, 넓으면 나란히 놓입니다 —
+   화면 폭을 따로 적어 둘 필요가 없습니다. */
+.stats.roomy {
+    grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+}
+.stat {
+    background: var(--panel2);
+    border-radius: var(--r2);
+    padding: 11px 12px;
+}
+.stat .k {
+    font-size: 11px;
+    color: var(--tx2);
+}
+.stat .v {
+    font-size: 19px;
+    font-weight: 700;
+    margin-top: 3px;
+}
+.stat .v small {
+    font-size: 12px;
+    font-weight: 400;
+    color: var(--tx2);
+    margin-left: 2px;
+}
+.stat.hl .v {
+    color: var(--acc);
+}
+
 /* ============================================================
-   그래프 (마크업은 src/chart.js 가 만듭니다)
+   그래프 (마크업은 UsageChart.vue 의 템플릿입니다)
    ============================================================ */
 .chart svg {
     display: block;
@@ -400,40 +430,6 @@ input.time {
     stroke: var(--tx2);
     stroke-width: 1;
     opacity: 0.45;
-}
-
-.stats {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
-    gap: 10px;
-}
-/* 긴 값이 들어가는 칸. auto-fit 이라 좁으면 한 줄씩, 넓으면 나란히 놓입니다 —
-   화면 폭을 따로 적어 둘 필요가 없습니다. */
-.stats.roomy {
-    grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
-}
-.stat {
-    background: var(--panel2);
-    border-radius: var(--r2);
-    padding: 11px 12px;
-}
-.stat .k {
-    font-size: 11px;
-    color: var(--tx2);
-}
-.stat .v {
-    font-size: 19px;
-    font-weight: 700;
-    margin-top: 3px;
-}
-.stat .v small {
-    font-size: 12px;
-    font-weight: 400;
-    color: var(--tx2);
-    margin-left: 2px;
-}
-.stat.hl .v {
-    color: var(--acc);
 }
 
 /* ============================================================
@@ -763,7 +759,10 @@ button.more .bad-hint {
     inset: 0;
     background: var(--info-bg);
     border: 3px dashed var(--acc);
-    display: none;
+    /* 보이고 숨기는 것은 App.vue 의 v-show 가 합니다. 여기서 none 을 주면
+       v-show 가 켜도 그대로 숨어 있어, 파일을 놓으면 앱 대신 브라우저가
+       파일을 열고 페이지를 떠났습니다. */
+    display: flex;
     align-items: center;
     justify-content: center;
     font-size: 18px;
@@ -771,16 +770,13 @@ button.more .bad-hint {
     color: var(--acc);
     z-index: 99;
 }
-#drop.on {
-    display: flex;
-}
 
 #flash {
     position: fixed;
     right: 16px;
     bottom: 16px;
     background: var(--ok);
-    color: #fff;
+    color: var(--on-acc);
     font-size: 13px;
     font-weight: 600;
     padding: 8px 14px;

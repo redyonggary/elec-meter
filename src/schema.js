@@ -18,7 +18,12 @@ export const DATA_VERSION = 1;
 
 export const emptyDoc = () => ({ version: DATA_VERSION, months: {} });
 
-const isBlank = (m) => m.base == null && (!m.rec || m.rec.length === 0);
+/**
+ * 기준값도 기록도 없는 달. 저장할 때 걷어 내고(meter.js 의 prune) 합칠 때도
+ * 남기지 않습니다(mergeDocs). 두 곳이 같은 판정을 써야 한쪽만 빈 달을 남기는
+ * 일이 없습니다 — 예전에는 같은 식이 두 파일에 따로 적혀 있었습니다.
+ */
+export const isBlank = (m) => m.base == null && (!m.rec || m.rec.length === 0);
 
 /** 삭제 기록을 담는 그릇. 합칠 때 되살아나지 않도록 씁니다. */
 export const emptyTombstones = () => ({
@@ -29,7 +34,7 @@ export const emptyTombstones = () => ({
 /**
  * 읽어온 문서를 현재 형식으로 맞춥니다.
  *
- * @returns {{ doc, tooNew, from }}
+ * @returns {{ doc, tooNew }}
  *   tooNew 가 true 면 더 새 앱이 만든 파일입니다. 이 경우 doc 은 null 이고,
  *   덮어쓰지 말아야 합니다 — 모르는 필드를 지워 버리게 됩니다.
  */
@@ -40,21 +45,17 @@ export function migrate(raw) {
         !raw.months ||
         typeof raw.months !== "object"
     ) {
-        return { doc: emptyDoc(), tooNew: false, from: null };
+        return { doc: emptyDoc(), tooNew: false };
     }
 
     /* version 이 없던 시절 파일도 지금과 형태가 같습니다 — 1 로 봅니다. */
     const from = Number.isInteger(raw.version) ? raw.version : 1;
-    if (from > DATA_VERSION) return { doc: null, tooNew: true, from };
+    if (from > DATA_VERSION) return { doc: null, tooNew: true };
 
     /* 형식이 바뀌면 여기에 단계별 변환을 넣습니다:
        if (from < 2) { ...1 → 2... } */
 
-    return {
-        doc: { ...raw, version: DATA_VERSION },
-        tooNew: false,
-        from: from === DATA_VERSION ? null : from,
-    };
+    return { doc: { ...raw, version: DATA_VERSION }, tooNew: false };
 }
 
 /**

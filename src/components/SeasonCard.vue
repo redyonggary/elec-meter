@@ -19,16 +19,12 @@ const rows = computed(() => {
         span: `${fmt.date(s.from)} ~ ${fmt.date(new Date(s.to - 1))}`,
         days: s.days,
         kwh: bill ? `${fmt.kwh(s.kwh)} kWh` : "-",
-        /* 요금 계산이 됐으면 거기서 쓴 상한을 그대로 보여 주고,
-           아직이면(기준값 미입력) 일수 비율만으로 미리 계산해 보여 줍니다.
-           미리 계산할 때도 Bill.calc 과 같이 정수로 반올림해야, 기준값을
-           넣는 순간 표의 숫자가 바뀌는 일이 없습니다. */
-        tier: (bill
-            ? s.tier
-            : Bill.tiersFor(s.summer).map((v) =>
-                  Math.round((v * s.days) / totalDays),
-              )
-        ).join(" / "),
+        /* 요금 계산이 됐으면 거기서 쓴 상한을, 아직이면(기준값 미입력) 같은
+           함수로 미리 구한 상한을 보여 줍니다. 식이 하나라 기준값을 넣는 순간
+           표의 숫자가 바뀌는 일이 없습니다. */
+        tier: (bill ? s.tier : Bill.tiersAt(s.summer, s.days, totalDays)).join(
+            " / ",
+        ),
     }));
 });
 </script>
@@ -44,7 +40,7 @@ const rows = computed(() => {
                         <th scope="col">기간</th>
                         <th scope="col">일수</th>
                         <th scope="col">사용량</th>
-                        <th scope="col">누진 상한 (일할)</th>
+                        <th scope="col">누진 상한 (일수 비율)</th>
                     </tr>
                 </thead>
                 <tbody>
@@ -62,8 +58,8 @@ const rows = computed(() => {
             검침기간이 두 계절에 걸쳐 있습니다. 한전은 한 달에 한 번만
             검침하므로 어느 계절에 얼마를 썼는지 알지 못하고,
             사용량·기본요금·누진 상한을 모두 계절 일수 비율로 나눠 계산합니다.
-            나눈 상한은 정수 kWh 로 반올림합니다. 아래 사용량이 실제로 그때 쓴
-            양과 다른 것은 그 때문입니다.
+            위 표의 사용량이 실제로 그때 쓴 양과 다른 것은 그 때문입니다. 나눈
+            상한은 정수 kWh 로 반올림합니다.
         </div>
     </section>
 </template>

@@ -6,6 +6,7 @@
 import { computed, onMounted, onBeforeUnmount, ref, watch } from "vue";
 
 import { CONFIG } from "./config.js";
+import { Season } from "./calc.js";
 import { download, monthsSince } from "./util.js";
 import { useMeterStore } from "./stores/meter.js";
 import StorageCard from "./components/StorageCard.vue";
@@ -19,24 +20,37 @@ let flashTimer = null;
 
 const t = CONFIG.tiers;
 
+/* 검침일이 1일이면 사용기간은 "1일 ~ 말일" 입니다. 그냥 1을 빼면 "익월 0일" 이 됩니다. */
+const lastDay =
+    CONFIG.meterDay === 1 ? "말일" : `익월 ${CONFIG.meterDay - 1}일`;
 const headNote =
     `정기검침일 매월 ${CONFIG.meterDay}일 · ` +
-    `사용기간 ${CONFIG.meterDay}일 ~ 익월 ${CONFIG.meterDay - 1}일 · 주택용 저압`;
+    `사용기간 ${CONFIG.meterDay}일 ~ ${lastDay} · 주택용 저압`;
 
-/* 제도 설명은 CONFIG 에서 만듭니다 — 단가를 고칠 때 설명이 따라오지 않는 일이 없도록 */
+/*
+ * 제도 설명은 CONFIG 에서 만듭니다 — 단가를 고칠 때 설명이 따라오지 않는 일이 없도록.
+ * 이름과 숫자 모양은 요금 상세(고지서 순서)와 맞춥니다. 같은 항목을 이 줄에서만
+ * "부가세"·"전력기반기금"·"그 외" 로 부르고 "1600" 처럼 쉼표 없이 찍고 있었습니다.
+ */
+const won = (v) => v.toLocaleString("ko-KR");
 const footNote =
-    `하계(${CONFIG.summerMonths.join("~")}월) 누진 ${t.summer.join("/")} kWh · ` +
-    `그 외 ${t.normal.join("/")} kWh. ` +
-    "검침기간이 두 계절에 걸치면 사용량·기본요금·누진 상한을 모두 일수 비례로 " +
+    `${Season.label(true)}(${CONFIG.summerMonths.join("~")}월) 누진 ${t.summer.join("/")} kWh · ` +
+    `${Season.label(false)} ${t.normal.join("/")} kWh. ` +
+    "검침기간이 두 계절에 걸치면 사용량·기본요금·누진 상한을 모두 일수 비율로 " +
     "나눠 계산하고, 나눈 상한은 정수 kWh 로 반올림합니다. " +
-    `단가 — 기본 ${CONFIG.baseFee.join("/")}원, 전력량 ${CONFIG.unitRate.join("/")}원, ` +
-    `기후환경 ${CONFIG.climate}원, 연료비조정 ${CONFIG.fuelAdj}원, ` +
-    `부가세 ${CONFIG.vatRate * 100}%, 전력기반기금 ${CONFIG.fundRate * 100}%.` +
+    `단가 — 기본요금 ${CONFIG.baseFee.map(won).join("/")}원, ` +
+    `전력량요금 ${CONFIG.unitRate.map((v) => v.toFixed(1)).join("/")}원/kWh, ` +
+    `기후환경요금 ${CONFIG.climate}원/kWh, 연료비조정액 ${CONFIG.fuelAdj}원/kWh, ` +
+    `부가가치세 ${CONFIG.vatRate * 100}%, 전력산업기반기금 ${CONFIG.fundRate * 100}%.` +
     /* 수신료는 전기요금이 아니라 대신 걷는 몫이라 계산 규칙이 다릅니다.
        면제라 0 원이면 이 설명도 나오지 않습니다. */
     (CONFIG.tvFee
-        ? ` TV수신료 ${CONFIG.tvFee.toLocaleString("ko-KR")}원은 한전이 대신 걷는 몫이라 부가세·기금이 붙지 않고 매달 그대로 더해집니다.`
+        ? ` TV수신료 ${won(CONFIG.tvFee)}원은 한전이 대신 걷는 몫이라 부가가치세·기금이 붙지 않고 매달 그대로 더해집니다.`
         : "");
+
+/* "2026-09" → "2026년 9월" — 화면에 키를 그대로 내보이지 않습니다 */
+const [ratesY, ratesM] = CONFIG.ratesAsOf.split("-").map(Number);
+const ratesLabel = `${ratesY}년 ${ratesM}월`;
 
 /**
  * 단가를 언제 확인했는지. 오래되면 눈에 띄게 적어 둡니다.
@@ -49,8 +63,8 @@ const rates = computed(() => {
         stale: months >= CONFIG.ratesStaleMonths,
         text:
             months >= CONFIG.ratesStaleMonths
-                ? ` 단가 기준 ${CONFIG.ratesAsOf} — ${months}개월 지났습니다. 한전 고지서와 대조해 보세요.`
-                : ` 단가 기준 ${CONFIG.ratesAsOf}.`,
+                ? ` 단가 기준 ${ratesLabel} — ${months}개월 지났습니다. 한전 고지서와 대조해 보세요.`
+                : ` 단가 기준 ${ratesLabel}.`,
     };
 });
 

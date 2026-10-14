@@ -2,7 +2,7 @@
 /** 검침월 이동. 월은 주소(/2026-09)에 들어가므로 뒤로가기와 북마크가 됩니다. */
 import { computed } from "vue";
 import { fmt } from "../util.js";
-import { Period } from "../calc.js";
+import { Period, Season } from "../calc.js";
 
 const props = defineProps({
     monthKey: { type: String, required: true },
@@ -16,7 +16,7 @@ const title = computed(() => Period.label(props.monthKey));
 const range = computed(() => {
     const span = `${fmt.date(props.period.start)} ~ ${fmt.date(new Date(props.period.end - 1))}`;
     const seasons = props.segments
-        .map((s) => `${s.summer ? "하계" : "일반"} ${s.days}일`)
+        .map((s) => `${Season.label(s.summer)} ${s.days}일`)
         .join(" + ");
     return `${span}  ·  ${seasons}`;
 });
