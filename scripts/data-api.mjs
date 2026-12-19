@@ -153,6 +153,22 @@ async function saveAtomic(target, text) {
     await rename(tmp, target);
 }
 
+/**
+ * 저장은 한 번에 하나씩 합니다.
+ *
+ * 판 확인과 쓰기 사이에 다른 저장이 끼면 둘 다 같은 판을 보고 통과하고,
+ * 같은 임시 파일에 겹쳐 씁니다. 그러면 한쪽은 200 을 받고도 파일에 남지
+ * 않습니다 — 그 창은 자기 기록이 서버에 있다고 믿다가, 다음에 합칠 때
+ * "서버에서 지운 것" 으로 읽어 정말로 지웁니다. 검사에서 같은 판으로 두
+ * 저장을 겹치면 스무 번에 열네 번꼴로 그렇게 됐습니다.
+ */
+let saving = Promise.resolve();
+function oneAtATime(task) {
+    const run = saving.then(task);
+    saving = run.catch(() => {});
+    return run;
+}
+
 /* ---------------------------------------------------------------- 미들웨어 */
 
 const json = (res, code, obj) => {
@@ -280,38 +296,43 @@ export function dataApi() {
                 return json(res, 400, { error: e.message });
             }
 
-            /* 내가 읽었던 판이 아직 그대로인지 확인합니다.
-               다르면 그 사이 다른 창이 저장한 것이므로, 덮어쓰지 않고
-               현재 내용을 돌려줘서 부르는 쪽이 합치도록 합니다. */
-            const before = await currentState(target);
-            const ifMatch = (req.headers["if-match"] || "").replaceAll('"', "");
-            if (ifMatch && ifMatch !== before.version) {
-                return json(res, 409, {
-                    error: "다른 창에서 먼저 저장했습니다.",
-                    version: before.version,
-                    doc: before.text ? JSON.parse(before.text) : null,
-                });
-            }
-
-            try {
-                await saveAtomic(target, text);
-            } catch (e) {
-                /* 까닭은 서버 로그에만 남깁니다 — 응답에 실으면 서버 안의
-                   실제 경로가 그대로 브라우저까지 나갑니다. __ping 이
-                   경로를 감추는 것과 같은 이유입니다. */
-                console.log(
-                    `  ${clock()}  저장 실패  ${DATA_FILE}  ${e.message}`,
+            return oneAtATime(async () => {
+                /* 내가 읽었던 판이 아직 그대로인지 확인합니다.
+                   다르면 그 사이 다른 창이 저장한 것이므로, 덮어쓰지 않고
+                   현재 내용을 돌려줘서 부르는 쪽이 합치도록 합니다. */
+                const before = await currentState(target);
+                const ifMatch = (req.headers["if-match"] || "").replaceAll(
+                    '"',
+                    "",
                 );
-                return json(res, 500, { error: "저장하지 못했습니다." });
-            }
-            console.log(
-                `  ${clock()}  저장됨  ${DATA_FILE}  ` +
-                    `${(Buffer.byteLength(text) / 1024).toFixed(1)} KB`,
-            );
-            return json(res, 200, {
-                ok: true,
-                bytes: Buffer.byteLength(text),
-                version: versionOf(text),
+                if (ifMatch && ifMatch !== before.version) {
+                    return json(res, 409, {
+                        error: "다른 창에서 먼저 저장했습니다.",
+                        version: before.version,
+                        doc: before.text ? JSON.parse(before.text) : null,
+                    });
+                }
+
+                try {
+                    await saveAtomic(target, text);
+                } catch (e) {
+                    /* 까닭은 서버 로그에만 남깁니다 — 응답에 실으면 서버 안의
+                       실제 경로가 그대로 브라우저까지 나갑니다. __ping 이
+                       경로를 감추는 것과 같은 이유입니다. */
+                    console.log(
+                        `  ${clock()}  저장 실패  ${DATA_FILE}  ${e.message}`,
+                    );
+                    return json(res, 500, { error: "저장하지 못했습니다." });
+                }
+                console.log(
+                    `  ${clock()}  저장됨  ${DATA_FILE}  ` +
+                        `${(Buffer.byteLength(text) / 1024).toFixed(1)} KB`,
+                );
+                return json(res, 200, {
+                    ok: true,
+                    bytes: Buffer.byteLength(text),
+                    version: versionOf(text),
+                });
             });
         }
 

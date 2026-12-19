@@ -237,6 +237,43 @@ group("__ping — 저장을 맡는 서버인지 알리는 응답");
 
 /* ---------------------------------------------------------------- 사라진 뒤 */
 /*
+ * 판 확인과 쓰기 사이에 다른 저장이 끼면, 둘 다 같은 판을 보고 통과합니다.
+ * 그러면 한쪽은 200 을 받고도 파일에 남지 않습니다 — 그 창은 자기 기록이
+ * 서버에 있다고 믿고, 다음에 합칠 때 "서버에서 지운 것" 으로 읽어 지웁니다.
+ * 폰과 맥이 거의 같은 순간에 저장하면 일어나는 일이라, 여러 번 겹쳐 봅니다.
+ */
+group("동시에 — 같은 판으로 두 저장이 겹칠 때");
+{
+    let notOneEach = 0;
+    let winnerLost = 0;
+    for (let i = 0; i < 20; i++) {
+        const head = (
+            (await fetch(url, { method: "HEAD" })).headers.get("etag") || ""
+        ).replaceAll('"', "");
+        const send = (v) =>
+            fetch(url, {
+                method: "PUT",
+                headers: {
+                    "Content-Type": "application/json",
+                    "If-Match": `"${head}"`,
+                },
+                body: JSON.stringify(doc(v)),
+            });
+        const [a, b] = await quiet(() =>
+            Promise.all([send(100 + i), send(200 + i)]),
+        );
+        if ([a.status, b.status].sort().join() !== "200,409") notOneEach++;
+        const winner = a.status === 200 ? 100 + i : 200 + i;
+        const onDisk = JSON.parse(readFileSync(DATA_PATH, "utf8")).months[
+            "2026-01"
+        ].base;
+        if (onDisk !== winner) winnerLost++;
+    }
+    t("하나는 200, 다른 하나는 409 (20번 겹쳐 봄)", notOneEach, 0);
+    t("통과한 쪽의 내용이 파일에 남는다", winnerLost, 0);
+}
+
+/*
  * 파일이나 폴더가 없어진 채로 저장하면 어떻게 되는가.
  *
  * 둘 다 실제로 일어납니다. 저장소를 새로 내려받으면 data/ 가 없고(기록은

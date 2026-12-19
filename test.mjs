@@ -36,8 +36,8 @@ import {
 import { Period, Season, Usage, Bill, Analyze, Outlook } from "./src/calc.js";
 import {
     DATA_VERSION,
+    dropRecords,
     emptyDoc,
-    emptyTombstones,
     migrate,
     mergeDocs,
 } from "./src/schema.js";
@@ -1049,28 +1049,96 @@ t(
 );
 t("합친 문서도 현재 버전", both.version, DATA_VERSION);
 
-const tombs = emptyTombstones();
-tombs.records.add("다");
+/* 서버와 마지막으로 맞춘 판(synced)과 견줍니다. 그 판에 있던 것이 한쪽에서
+   빠졌으면 지운 것, 없던 것이 한쪽에 생겼으면 넣은 것입니다. */
+const synced = doc({
+    "2026-09": { base: 100, rec: [rec("a", 20, 150), rec("다", 23, 260)] },
+});
+const septDoc = (base, ...recs) => doc({ "2026-09": { base, rec: recs } });
+const idsOf = (d) => d.months["2026-09"].rec.map((r) => r.id);
+
 t(
-    "내가 지운 기록은 되살아나지 않는다",
-    mergeDocs(mineDoc, theirsDoc, tombs).months["2026-09"].rec.map((r) => r.id),
-    ["a", "나"],
+    "상대가 지운 기록은 내 쪽에 남아 있어도 뺀다",
+    idsOf(
+        mergeDocs(
+            septDoc(100, rec("a", 20, 150), rec("다", 23, 260)),
+            septDoc(100, rec("a", 20, 150)),
+            synced,
+        ),
+    ),
+    ["a"],
+);
+t(
+    "내가 지운 기록은 상대 쪽에 남아 있어도 뺀다",
+    idsOf(
+        mergeDocs(
+            septDoc(100, rec("a", 20, 150)),
+            septDoc(100, rec("a", 20, 150), rec("다", 23, 260)),
+            synced,
+        ),
+    ),
+    ["a"],
+);
+t(
+    "양쪽에서 새로 넣은 것은 모두 남는다",
+    idsOf(
+        mergeDocs(
+            septDoc(
+                100,
+                rec("a", 20, 150),
+                rec("나", 22, 200),
+                rec("다", 23, 260),
+            ),
+            septDoc(
+                100,
+                rec("a", 20, 150),
+                rec("다", 23, 260),
+                rec("라", 24, 300),
+            ),
+            synced,
+        ),
+    ),
+    ["a", "나", "다", "라"],
+);
+t(
+    "내가 아무것도 안 했으면 상대 것 그대로",
+    mergeDocs(synced, septDoc(120, rec("다", 23, 260)), synced).months,
+    septDoc(120, rec("다", 23, 260)).months,
 );
 
 /* 문서의 최상위 키(version·months)만 보면 달이 되살아나도 통과합니다.
    달 목록 자체가 비어 있는지를 봅니다. */
-const monthTombs = emptyTombstones();
-monthTombs.months.add("2026-08");
+const augDoc = doc({ "2026-08": { base: 1, rec: [rec("z", 1, 2)] } });
 t(
-    "내가 지운 달은 되살아나지 않는다",
-    mergeDocs(
-        doc({}),
-        doc({ "2026-08": { base: 1, rec: [rec("z", 1, 2)] } }),
-        monthTombs,
-    ).months,
+    "내가 비운 달은 되살아나지 않는다",
+    mergeDocs(doc({}), augDoc, augDoc).months,
     {},
 );
+t(
+    "내가 비운 달에 상대가 새로 넣은 기록은 남는다",
+    mergeDocs(
+        doc({}),
+        doc({ "2026-08": { base: 1, rec: [rec("z", 1, 2), rec("y", 2, 3)] } }),
+        augDoc,
+    ).months,
+    { "2026-08": { base: null, rec: [rec("y", 2, 3)] } },
+);
+t(
+    "상대가 바꾼 기준값은 내가 안 건드렸으면 따른다",
+    mergeDocs(septDoc(100), septDoc(120, rec("a", 20, 150)), synced).months[
+        "2026-09"
+    ].base,
+    120,
+);
+t(
+    "둘 다 바꿨으면 내 기준값",
+    mergeDocs(septDoc(777), septDoc(120, rec("a", 20, 150)), synced).months[
+        "2026-09"
+    ].base,
+    777,
+);
 
+/* 그 판을 모르면(그 판을 남기기 전의 앱이 쓴 사본) 예전 규칙 그대로입니다. */
 t(
     "내 기준값이 이긴다",
     mergeDocs(
@@ -1087,6 +1155,14 @@ t(
     42,
 );
 t(
+    "내 기준값이 비어 있으면 상대가 적어 둔 값을 지우지 않는다",
+    mergeDocs(
+        doc({ "2026-09": { base: null, rec: [rec("a", 20, 150)] } }),
+        doc({ "2026-09": { base: 100, rec: [] } }),
+    ).months["2026-09"].base,
+    100,
+);
+t(
     "양쪽 다 비어 있으면 그 달은 남기지 않는다",
     mergeDocs(doc({ "2026-09": { base: null, rec: [] } }), doc({})).months,
     {},
@@ -1096,6 +1172,37 @@ t(
     mergeDocs(null, theirsDoc).months["2026-09"].rec.length,
     2,
 );
+
+/* 견주는 것은 달마다입니다. 판 전체에서 아는 id 를 모으면, 다른 달로 옮긴
+   기록이 옛 달에서도 새 달에서도 "지운 것" 이 되어 양쪽에서 사라집니다. */
+{
+    const moved = rec("x", 20, 150);
+    const before = doc({ "2026-09": { base: 100, rec: [moved] } });
+    const merged = mergeDocs(
+        doc({
+            "2026-09": { base: 100, rec: [] },
+            "2026-10": { base: 200, rec: [moved] },
+        }),
+        before,
+        before,
+    );
+    t("다른 달로 옮긴 기록은 옮긴 달에 남는다", merged.months["2026-10"].rec, [
+        moved,
+    ]);
+    t("옛 달에서는 빠진다", merged.months["2026-09"].rec, []);
+}
+
+/* 합친 뒤 이 기기에서 지운 것을 한 번 더 걸러 냅니다 */
+{
+    const d = doc({
+        "2026-08": { base: null, rec: [rec("z", 1, 2)] },
+        "2026-09": { base: 100, rec: [rec("a", 20, 150), rec("b", 21, 160)] },
+    });
+    const out = dropRecords(d, new Set(["z", "a"]));
+    t("걸러 낸 기록이 빠진다", idsOf(out), ["b"]);
+    t("비게 된 달은 남기지 않는다", "2026-08" in out.months, false);
+    t("거를 것이 없으면 그대로", dropRecords(theirsDoc, new Set()), theirsDoc);
+}
 
 /* ------------------------------------------------------------ 마감된 달 판정 */
 group("마감된 달 — 건드릴 때 확인을 받는 기준");

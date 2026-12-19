@@ -14,8 +14,9 @@ import { computed, reactive, ref } from "vue";
 import { uid, toJsonText } from "../util.js";
 import { Period } from "../calc.js";
 import {
+    TOO_NEW_MESSAGE,
+    dropRecords,
     emptyDoc,
-    emptyTombstones,
     isBlank,
     migrate,
     mergeDocs,
@@ -27,12 +28,6 @@ const BLANK = Object.freeze({ base: null, rec: Object.freeze([]) });
 
 export const useMeterStore = defineStore("meter", () => {
     const data = reactive({ ...emptyDoc(), savedAt: null });
-
-    /**
-     * 이 창에서 지운 것들. 다른 창과 합칠 때 되살아나지 않도록 씁니다.
-     * 새로고침하면 사라져도 됩니다 — 그때는 이미 파일에 반영된 뒤입니다.
-     */
-    const tombs = emptyTombstones();
 
     /** 더 새 앱이 만든 파일이면 읽기만 하고 쓰지 않습니다. */
     const readOnly = ref(false);
@@ -121,6 +116,10 @@ export const useMeterStore = defineStore("meter", () => {
         const snapshot = plain();
         Persist.save(snapshot);
         data.savedAt = snapshot.savedAt;
+        /* 저장이 끝나기를 기다리지 않고 바로 옮겨 둡니다. 탭을 가릴 때 이
+           값을 보고 곧바로 보내는데(App.vue), 늦게 옮기면 묶어 두는 동안
+           가린 탭은 보내지도 않고 얼려집니다. */
+        status.dirty = Persist.dirty;
     }
 
     /** Pinia 의 프록시를 벗긴 순수 객체 — 그대로 직렬화해 파일에 씁니다. */
@@ -137,7 +136,7 @@ export const useMeterStore = defineStore("meter", () => {
         const m = data.months[key];
         if (!m) return;
         m.rec = m.rec.filter((r) => r.id !== id);
-        tombs.records.add(id);
+        Persist.noteRemoved([id]); // 서버가 받기 전까지 합칠 때마다 걸러 냅니다
         save();
     }
 
@@ -148,16 +147,14 @@ export const useMeterStore = defineStore("meter", () => {
     }
 
     function clearMonth(key) {
-        for (const r of data.months[key]?.rec ?? []) tombs.records.add(r.id);
-        tombs.months.add(key);
+        Persist.noteRemoved((data.months[key]?.rec ?? []).map((r) => r.id));
         delete data.months[key];
         save();
     }
 
     function clearAll() {
         for (const k of Object.keys(data.months)) {
-            for (const r of data.months[k].rec) tombs.records.add(r.id);
-            tombs.months.add(k);
+            Persist.noteRemoved(data.months[k].rec.map((r) => r.id));
             delete data.months[k];
         }
         save();
@@ -172,21 +169,43 @@ export const useMeterStore = defineStore("meter", () => {
         readOnly.value = tooNew;
         if (tooNew) {
             flash.value = {
-                text: "더 새 버전의 앱이 만든 파일입니다. 덮어쓰지 않습니다.",
+                text: TOO_NEW_MESSAGE,
                 error: true,
                 at: Date.now(),
             };
             return;
         }
         for (const k of Object.keys(data.months)) delete data.months[k];
-        Object.assign(data.months, doc.months);
+        /* 받은 문서와 객체를 나눠 갖지 않도록 복사해서 올립니다. 나눠 가지면
+           화면에서 고친 것이 저장 계층이 기억하는 "서버에 있는 것" 까지
+           바꿔, 서버에 간 적 없는 입력을 간 것으로 칩니다. */
+        Object.assign(data.months, JSON.parse(JSON.stringify(doc.months)));
         data.version = doc.version;
         data.savedAt = doc.savedAt ?? null;
         prune();
     }
 
-    /** 불러온 데이터로 통째 교체 (저장도 함께) */
+    /**
+     * 불러온 데이터로 통째 교체 (저장도 함께).
+     *
+     * 불러온 것은 사용자가 고른 것이라 그대로 따릅니다. 이 기기가 지웠던
+     * 기록이 들어 있어도 거르지 않고, 맞춘 판도 버립니다 — 이 창이 다른
+     * 기기의 변경을 아직 못 따라잡았으면, 그 판과 견줘 불러온 기록을
+     * "서버에서 지운 것" 으로 읽습니다. 판을 모르면 합집합으로 합칩니다.
+     *
+     * 더 새 앱이 만든 파일은 불러오지 않습니다. 불러오면 화면이 읽기 전용이
+     * 되어, 그 뒤 입력이 화면에만 남고 저장되지 않습니다.
+     */
     function replace(loaded) {
+        if (migrate(loaded).tooNew) {
+            flash.value = {
+                text: "더 새 버전의 앱이 만든 파일이라 불러오지 않았습니다.",
+                error: true,
+                at: Date.now(),
+            };
+            return;
+        }
+        Persist.forget();
         load(loaded);
         save();
     }
@@ -196,19 +215,53 @@ export const useMeterStore = defineStore("meter", () => {
     /* ---------- 시작 ---------- */
 
     async function init() {
+        /* 다른 탭에서 넣은 것을 합친 뒤 곧 저장되면 "저장됨" 이 그 알림을
+           덮어씁니다 — 그 저장이 끝날 때 합쳤다는 것도 함께 알립니다. */
+        let fromTab = false;
         Persist.notify = (text, error) => {
+            if (fromTab && !error)
+                text = "다른 탭에서 넣은 것과 합쳐 저장했습니다";
+            fromTab = false;
             flash.value = { text, error, at: Date.now() };
             syncStatus();
         };
 
         /**
          * 다른 창이 먼저 저장했을 때 — 덮어쓰지 않고 합칩니다.
-         * 무엇을 지웠는지는 이 창만 알기 때문에 합치는 일은 여기서 합니다.
+         * 무엇을 지웠고 넣었는지는 서버와 마지막으로 맞춘 판과 견주어 가립니다.
+         * 합친 것은 화면에도 올려야 해서 이 일은 여기서 합니다.
          */
         Persist.onConflict = (theirDoc) => {
-            const merged = mergeDocs(plain(), migrate(theirDoc).doc, tombs);
+            const { doc: theirs, tooNew } = migrate(theirDoc);
+            /* 그 사이 더 새 앱이 파일을 썼습니다. 합쳐서 쓰면 모르는 필드를
+               지우게 되니 여기서 멈춥니다. */
+            if (tooNew) {
+                readOnly.value = true;
+                Persist.tooNew = true;
+                return null;
+            }
+            /* 견줄 판은 그 파일과 맞춘 것이어야 합니다(Persist.baseFor) */
+            const merged = dropRecords(
+                mergeDocs(plain(), theirs, Persist.baseFor(theirDoc)),
+                Persist.removed,
+            );
             load(merged);
             return { ...merged, savedAt: new Date().toISOString() };
+        };
+
+        /**
+         * 같은 브라우저의 다른 탭이 남긴 변경을 합쳤을 때 — 화면에도
+         * 올립니다. 합친 것은 아직 서버에 가지 않았으니 "저장 안 됨" 입니다.
+         */
+        Persist.onForeign = (doc) => {
+            load(doc);
+            status.dirty = Persist.dirty;
+            fromTab = true;
+            flash.value = {
+                text: "다른 탭에서 넣은 것과 합쳤습니다",
+                error: false,
+                at: Date.now(),
+            };
         };
 
         let loaded = null;
@@ -221,7 +274,7 @@ export const useMeterStore = defineStore("meter", () => {
                 flash.value = {
                     text: Persist.brokenFile
                         ? "데이터 파일을 읽을 수 없습니다. 덮어쓰지 않으니 백업에서 되돌려 주세요."
-                        : "더 새 버전의 앱이 만든 파일입니다. 덮어쓰지 않습니다.",
+                        : TOO_NEW_MESSAGE,
                     error: true,
                     at: Date.now(),
                 };
@@ -282,16 +335,25 @@ export const useMeterStore = defineStore("meter", () => {
      * 이 창에 아직 못 보낸 변경이 있으면 건드리지 않습니다 —
      * 그건 저장할 때 합치기로 해결됩니다.
      *
+     * 먼저 같은 브라우저의 다른 탭이 사본에 남긴 것을 합칩니다. 그 탭이
+     * 서버에 닿기 전에 닫혔으면 그 변경은 사본에만 있습니다.
+     *
      * 판은 바뀌었는데 내용을 받다 끊기면 아무것도 하지 않습니다. 못 받은 것을
      * 적재하면 빈 문서가 되어, 보던 기록이 화면에서 통째로 사라집니다.
      * 다음에 창이 다시 보일 때 또 시도하면 됩니다.
      */
     async function refreshIfStale() {
-        if (Persist.dirty || readOnly.value) return false;
+        if (readOnly.value) return false;
+        Persist.catchUp();
+        if (Persist.dirty) return false;
         if (!(await Persist.serverChanged())) return false;
         const fresh = await Persist.reload();
         if (!fresh) return false;
         load(fresh);
+        /* 더 새 앱이 쓴 파일이었습니다. load 가 읽기 전용으로 바꾸고 그
+           까닭을 띄웠으니 덮지 않습니다 — 덮으면 그 뒤 입력이 저장되지
+           않는다는 것을 알 길이 없습니다. */
+        if (readOnly.value) return true;
         flash.value = {
             text: "다른 창의 변경을 불러왔습니다",
             error: false,
