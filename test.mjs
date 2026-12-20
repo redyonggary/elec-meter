@@ -212,6 +212,48 @@ for (const [key, segs, kwh, total] of [
     );
 }
 
+/* 일수 비율로 나눈 사용량은 상한과 정확히 같아야 할 때 21.000000000000004 로
+   들어옵니다. 그대로 견주면 1단계가 2단계가 됩니다 — 28일 중 하계 2일인 달
+   (검침일을 바꾸면 생깁니다)에서 294.3 kWh 가 그렇습니다. */
+{
+    const segs = [
+        { summer: true, days: 2, kwh: (294.3 * 2) / 28 },
+        { summer: false, days: 26, kwh: (294.3 * 26) / 28 },
+    ];
+    const b = Bill.calc(segs);
+    t("(하계 구간 상한은 21 kWh)", b.detail[0].tier[0], 21);
+    t("상한 정각의 찌꺼기가 단계를 올리지 않는다", b.detail[0].stage, 0);
+}
+/* 청구 kWh 도 같은 찌꺼기에 1 을 잃지 않습니다. 지금의 일수 분할로는 생기지
+   않는 것을 찾아 확인했지만(28~31일, 6,000 kWh 까지), 받은 구간 합이 정수
+   바로 아래로 들어오면 그대로 끊지 않는다는 약속을 지킵니다. */
+t(
+    "청구 kWh 는 찌꺼기로 1 을 잃지 않는다",
+    Bill.calc([{ summer: false, days: 30, kwh: 127 - 1e-12 }]).kwh,
+    127,
+);
+
+/* 새 달은 기준값만 있고 기록이 없습니다. 이때 사용량이 0 이라 비율을 나눌 수
+   없는데, 그대로 나누면 구간 사용량이 NaN 이 되어 요금이 NaN 원으로 나옵니다. */
+{
+    const empty = Bill.calc(Usage.segments(5000, [], Period.of("2026-11")));
+    t(
+        "기록이 없는 달 — 0 kWh · 1단계 · 기본요금만",
+        [empty.kwh, empty.stage, Number.isFinite(empty.total)],
+        [0, 0, true],
+    );
+    /* 기준값보다 작은 지침(오타)은 사용량을 음수로 만들지 않습니다 */
+    const below = Bill.calc(
+        Usage.segments(
+            5000,
+            [{ id: "x", t: new Date(2026, 9, 25).toISOString(), v: 4990 }],
+            Period.of("2026-11"),
+        ),
+    );
+    t("기준값보다 작은 지침 — 사용량은 0", below.kwh, 0);
+    t("그때 요금은 기록이 없는 달과 같다", below.total, empty.total);
+}
+
 /* 개별 금액이 아니라 항목들 사이의 관계를 봅니다.
    단가가 바뀌어도 이 관계는 그대로여야 하므로, 기대값을 고칠 일이 없습니다. */
 group("요금 구성 — 단가와 무관하게 성립해야 하는 관계");

@@ -16,7 +16,7 @@
         "logs": "docker compose logs -f",
         "test": "node scripts/check-imports.mjs && node test.mjs",
         "test:api": "node test-data-api.mjs",
-        "test:server": "node test-server.mjs",
+        "test:server": "vite build --logLevel warn && node test-server.mjs",
         "test:stores": "node test-stores.mjs",
         "test:all": "npm test && npm run test:api && npm run test:server && npm run test:stores",
         "format": "prettier --write .",

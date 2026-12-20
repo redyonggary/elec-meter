@@ -209,6 +209,7 @@ async function freshWindow() {
  * 설정값을 그대로 읽어 여유를 얹습니다 — 나중에 그 값을 바꿔도 따라옵니다.
  */
 const { CONFIG } = await import("./src/config.js");
+const { DATA_VERSION } = await import("./src/schema.js");
 const settle = () =>
     new Promise((r) => setTimeout(r, CONFIG.saveDebounceMs + 150));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -1798,6 +1799,123 @@ function closeTab(store, persist, { kill = false } = {}) {
     closeTab(a, Persist, { kill: true });
     closeTab(b, tab2.Persist);
     server.on = true;
+}
+
+group("같은 브라우저 탭 — 넘겨받는 판과 건너뛰는 사본");
+{
+    /* 다른 탭이 서버에서 받아 온 기록(z)을 합쳤으면, 그 탭이 맞춘 판도
+       넘겨받아야 합니다. 이 탭의 옛 판(z 없음)과 짝지어 두면, 그 뒤 다른
+       기기가 z 를 지웠을 때 다시 열면서 z 를 "이 브라우저가 넣은 것" 으로
+       읽어 되살립니다. */
+    ls.clear();
+    server.set(sept(rec("a", 20, 110)));
+    const a = await freshWindow();
+    const b = await openTab2();
+    otherDeviceSaves((m) => m.rec.push(rec("z", 22, 125)));
+    await b.refreshIfStale(); // b 는 서버에서 z 를 받아 사본과 판에 남깁니다
+    server.on = false;
+    a.addReading(new Date(2026, 7, 24, 12), 140); // a 는 z 를 합치지만 보내지 못합니다
+    await settle();
+    t("(a 가 다른 탭이 받아 온 z 를 합쳤다)", ids(a).includes("z"), true);
+    closeTab(a, Persist);
+    closeTab(b, tab2.Persist, { kill: true });
+    server.on = true;
+    otherDeviceSaves(without(125));
+    const again = await freshWindow();
+    await settle();
+    t("다른 기기가 지운 z 가 돌아오지 않는다", ids(again).includes("z"), false);
+    t("서버에도 돌아가지 않는다", fileHasValue(125), false);
+    t("a 가 넣은 것은 들어간다", fileHasValue(140), true);
+}
+{
+    /* 보내는 사이 다른 탭이 더 나중 판을 남겨도 넘겨받지 않습니다. 늦게 온
+       409 의 파일이 그 판보다 앞설 수 있어, 그 판과 견주면 409 사이에 들어간
+       기록을 "지운 것" 으로 읽습니다. */
+    ls.clear();
+    server.set(sept(rec("a", 20, 110)));
+    const a = await freshWindow();
+    const b = await openTab2();
+    const before = Persist.synced;
+    let release;
+    server.holdPutResponse = () => new Promise((r) => (release = r));
+    a.addReading(new Date(2026, 7, 24, 12), 140);
+    await sleep(CONFIG.saveDebounceMs + 50); // a 의 PUT 이 붙잡혀 있습니다
+    otherDeviceSaves((m) => m.rec.push(rec("z", 22, 125)));
+    await b.refreshIfStale(); // b 는 a 의 사본을 합치고
+    await settle(); // 서버와 맞춰 더 나중 판을 사본에 남깁니다
+    t("(b 는 서버와 맞췄다)", tab2.Persist.dirty, false);
+    a.addReading(new Date(2026, 7, 25, 12), 150); // a 가 그 사본을 합칩니다
+    t("보내는 중에는 다른 탭의 판을 넘겨받지 않는다", Persist.synced, before);
+    release();
+    await settle();
+    await settle();
+    t("끝나면 모두 들어간다", [110, 125, 140, 150].every(fileHasValue), true);
+    closeTab(a, Persist);
+    closeTab(b, tab2.Persist);
+}
+{
+    /* 다른 탭이 같은 기록으로 사본만 다시 썼으면 합칠 것이 없습니다.
+       그런데도 합쳤다고 하면 있지도 않은 "다른 탭의 입력" 을 알립니다. */
+    ls.clear();
+    server.set(sept(rec("a", 20, 110)));
+    const a = await freshWindow();
+    const cur = JSON.parse(ls.get(CONFIG.storageKey));
+    ls.set(
+        CONFIG.storageKey,
+        JSON.stringify({ ...cur, savedAt: "2000-01-01T00:00:00.000Z" }),
+    );
+    a.addReading(new Date(2026, 7, 24, 12), 140);
+    await settle();
+    t(
+        "기록이 같으면 다른 탭과 합쳤다고 하지 않는다",
+        /다른 탭/.test(a.flash.text),
+        false,
+    );
+}
+{
+    /* 더 새 앱의 탭이 쓴 사본은 합치지 않습니다 — 이 앱이 모르는 필드를
+       지운 채 다시 씁니다. 시작할 때 그런 사본을 건너뛰는 것과 같습니다. */
+    ls.clear();
+    server.set(sept(rec("a", 20, 110)));
+    const a = await freshWindow();
+    const newer = sept(rec("a", 20, 110), rec("n", 22, 999));
+    newer.version = DATA_VERSION + 1;
+    ls.set(CONFIG.storageKey, JSON.stringify(newer));
+    a.addReading(new Date(2026, 7, 24, 12), 140);
+    await settle();
+    t("더 새 앱이 쓴 사본은 합치지 않는다", valueIn(a, 999), false);
+    t("서버에도 가지 않는다", fileHasValue(999), false);
+}
+
+{
+    /* 들어갔는지 모르는 저장이 여럿이고 모두 들어갔으면, 견줄 판은 가장 나중
+       것입니다. 앞의 것과 견주면 나중 저장에 넣은 w(150)를 그 뒤 다른 기기가
+       지워도 "이 기기가 넣은 것" 으로 읽어 되살립니다. 지금은 409 가 목록을
+       비워 둘이 쌓이기 어렵지만, 목록은 여럿을 들도록 되어 있습니다. */
+    ls.clear();
+    server.set(sept(rec("a", 20, 110)));
+    const store = await freshWindow();
+    const p1 = sept(rec("a", 20, 110), rec("p", 23, 140));
+    const p2 = sept(rec("a", 20, 110), rec("p", 23, 140), rec("w", 24, 150));
+    server.on = false;
+    store.replace(p2); // 이 기기가 가진 것은 나중 저장과 같습니다
+    Persist.pending = [
+        { mark: "m1", doc: p1 },
+        { mark: "m2", doc: p2 },
+    ];
+    store.addReading(new Date(2026, 7, 25, 12), 160); // 그 목록째 사본에 남깁니다
+    await settle();
+    closeTab(store, Persist);
+    /* 두 저장 모두 들어갔고, 그 뒤 다른 기기가 w 를 지웠습니다 */
+    server.set({
+        ...sept(rec("a", 20, 110), rec("p", 23, 140)),
+        writes: ["m1", "m2", "다른 기기"],
+    });
+    server.on = true;
+    const again = await freshWindow();
+    await settle();
+    t("여럿 들어갔으면 가장 나중 저장과 견준다", fileHasValue(150), false);
+    t("화면에서도 빠진다", valueIn(again, 150), false);
 }
 
 finish();
