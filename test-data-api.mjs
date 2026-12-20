@@ -183,6 +183,72 @@ group("백업 — 쓸모 있는 시점만 남긴다");
     t("내용이 같으면 백업하지 않는다", backups().length, n);
 }
 
+/*
+ * 백업 규칙은 하나가 틀려도 위 검사가 통과합니다 — 앞 그룹에서 이미 백업이
+ * 하나 생겨 1분 제한이 걸려 있고, 같은 초의 백업은 같은 이름이라 덮어씁니다.
+ * 그래서 새 폴더와 새 모듈(1분 제한이 아직 없는)로 따로 봅니다. 백업은
+ * 손상이나 잘못된 덮어쓰기에서 되돌아갈 유일한 길입니다.
+ */
+group("백업 — 남기는 규칙");
+{
+    const dir2 = mkdtempSync(join(tmpdir(), "elec-api-backup-"));
+    process.env.DATA_DIR = dir2;
+    const { dataApi: dataApi2, BACKUP_KEEP } =
+        await import("./scripts/data-api.mjs?backup");
+    process.env.DATA_DIR = dir;
+    const h2 = dataApi2();
+    const s2 = createServer((req, res) =>
+        h2(req, res, () => res.writeHead(404).end()),
+    );
+    await new Promise((r) => s2.listen(0, "127.0.0.1", r));
+    const put2 = (body) =>
+        quiet(() =>
+            fetch(`http://127.0.0.1:${s2.address().port}/${DATA_FILE}`, {
+                method: "PUT",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify(body),
+            }),
+        );
+    const bdir = join(dir2, "backups");
+    const listed = () => readdirSync(bdir).sort();
+
+    /* 이미 꽉 찬 백업 폴더 — 이름이 곧 시각이라 앞의 것이 가장 오래된 것 */
+    mkdirSync(bdir, { recursive: true });
+    const old = Array.from(
+        { length: BACKUP_KEEP },
+        (_, i) => `elec-data-20000101-${String(i).padStart(6, "0")}.json`,
+    );
+    for (const f of old) writeFileSync(join(bdir, f), "{}");
+    const original = JSON.stringify(doc(10));
+    writeFileSync(join(dir2, DATA_FILE), original);
+
+    await put2(JSON.parse(original));
+    t("내용이 같은 저장은 백업하지 않는다", listed(), old);
+
+    await put2(doc(11));
+    const after = listed();
+    t("넘친 만큼 가장 오래된 것부터 지운다", after.length, BACKUP_KEEP);
+    t("가장 오래된 하나가 지워진다", after.includes(old[0]), false);
+    const fresh = after.filter((f) => !old.includes(f));
+    t("새 백업이 하나 남는다", fresh.length, 1);
+    t(
+        "백업은 덮어쓰기 직전 내용이다",
+        readFileSync(join(bdir, fresh[0]), "utf8"),
+        original,
+    );
+
+    await put2(doc(12));
+    t("1분 안의 다음 저장은 백업하지 않는다", listed(), after);
+    t(
+        "그래서 첫 백업이 그대로 남는다",
+        readFileSync(join(bdir, fresh[0]), "utf8"),
+        original,
+    );
+
+    await new Promise((r) => s2.close(r));
+    rmSync(dir2, { recursive: true, force: true });
+}
+
 /* ---------------------------------------------------------------- 원자적 저장 */
 group("원자적 저장");
 {
@@ -307,7 +373,7 @@ group("사라진 뒤 — 파일도 폴더도 없을 때");
     );
 
     /* 임시 파일 자리를 폴더로 막아 저장을 실패시킵니다 */
-    mkdirSync(`${DATA_PATH}.tmp`, { recursive: true });
+    mkdirSync(`${DATA_PATH}.${process.pid}.tmp`, { recursive: true });
     const failed = await put(doc(8));
     t("저장하지 못하면 500", failed.status, 500);
     t(
@@ -315,7 +381,7 @@ group("사라진 뒤 — 파일도 폴더도 없을 때");
         (await failed.json()).error.includes("/"),
         false,
     );
-    rmSync(`${DATA_PATH}.tmp`, { recursive: true, force: true });
+    rmSync(`${DATA_PATH}.${process.pid}.tmp`, { recursive: true, force: true });
 
     /* 폴더째 없는 경우 — 새로 내려받은 저장소가 이 상태입니다 */
     rmSync(dir, { recursive: true, force: true });

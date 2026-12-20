@@ -38,7 +38,9 @@ export const DATA_DIR = process.env.DATA_DIR ?? join(ROOT, "data");
 export const DATA_PATH = join(DATA_DIR, DATA_FILE);
 
 const BACKUP_DIR = join(DATA_DIR, "backups");
-const BACKUP_KEEP = 30;
+/* 30개면 하루 몇 번 저장하는 집에서 1~3주 치뿐이라, 잃은 것을 늦게 알아채면
+   백업에도 없습니다. 파일 하나가 몇 KB 라 넉넉히 둡니다. */
+export const BACKUP_KEEP = 500;
 const BACKUP_MIN_GAP_MS = 60_000;
 const MAX_BODY = 8 * 1024 * 1024;
 /* 거절한 뒤에도 남은 본문은 읽어서 버립니다(아래 readBody). 다만 끝없이 보내는
@@ -142,7 +144,9 @@ async function saveAtomic(target, text) {
        쓰기 직전에 만들어 두면 폴더가 사라진 뒤에도 같은 길로 회복됩니다. */
     mkdirSync(DATA_DIR, { recursive: true });
     backup(target, text);
-    const tmp = `${target}.tmp`;
+    /* 프로세스마다 다른 이름 — 개발 서버와 컨테이너가 같은 data/ 에 동시에
+       쓰면 한 임시 파일에 겹쳐 써서 깨진 JSON 이 남을 수 있습니다 */
+    const tmp = `${target}.${process.pid}.tmp`;
     const fh = await open(tmp, "w");
     try {
         await fh.writeFile(text, "utf8");
