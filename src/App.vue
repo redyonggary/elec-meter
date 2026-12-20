@@ -68,6 +68,10 @@ const rates = computed(() => {
     };
 });
 
+/* 날짜·검침월은 기기 시간대로 따집니다. 한국(UTC+9)이 아니면 기록이 다른
+   달로 갈라지고 입력한 시각도 그 시간대로 읽힙니다 — 해외에서 열었을 때. */
+const foreignTz = new Date().getTimezoneOffset() !== -540;
+
 /* ---------------------------------------------------------------- 저장 알림 */
 
 const flash = computed(() => store.flash);
@@ -191,6 +195,10 @@ onBeforeUnmount(() => {
                 <ThemeToggle />
             </div>
             <div class="note">{{ headNote }}</div>
+            <div v-if="foreignTz" class="note stale" role="alert">
+                이 기기의 시간대가 한국이 아닙니다. 날짜와 검침월이 그 시간대로
+                계산되니, 기록은 한국 시간대로 맞춘 뒤 넣어 주세요.
+            </div>
         </header>
 
         <!-- 머리말·꼬리말과 본문을 갈라 둡니다. 소리로 듣는 사람은 이 표시로

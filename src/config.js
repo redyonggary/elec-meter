@@ -52,5 +52,4 @@ export const CONFIG = {
        평소 속도로 며칠 남았는지를 먼저 봅니다. 속도를 모를 때만 kWh 로 판단합니다. */
     forecastBasis: "최근 구간", // 경고·그래프가 기준으로 삼을 예측 속도
     headroomWarnDays: 3, // 이 안에 단계가 오를 것 같으면 경고
-    headroomWarnKwh: 20, // 예측 속도를 모를 때 쓰는 기준
 };

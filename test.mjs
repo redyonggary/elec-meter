@@ -476,6 +476,9 @@ group("기록 표 — 지침이 줄어든 줄");
 
 /* ---------------------------------------------------------------- 전망 */
 group("전망 — 누진 진입 시점 · 허용 속도");
+/* 구간 단계의 합 — 계절이 걸친 달은 어느 구간이든 넘으면 단가가 오릅니다 */
+const levelOf = (bill) => bill.detail.reduce((a, d) => a + d.stage, 0);
+
 const period = Period.of("2026-09");
 const base = 100;
 const readings = [
@@ -505,9 +508,10 @@ t(
     stage0,
 );
 t(
-    "허용 속도보다 빠르면 단계 상승",
-    Bill.calc(Usage.segments(base, readings, period, proj.maxRate * 1.05))
-        .stage > stage0,
+    "허용 속도보다 빠르면 단가 상승",
+    levelOf(
+        Bill.calc(Usage.segments(base, readings, period, proj.maxRate * 1.05)),
+    ) > levelOf(Bill.calc(Usage.segments(base, readings, period))),
     true,
 );
 /* 한도선은 "여기까지는 이 단계" 라는 선입니다. 그 높이까지 쓰고 마감하면
@@ -522,24 +526,20 @@ t(
         stage0,
     );
     t(
-        "한도선을 0.01 kWh 넘기면 단계 상승",
-        Bill.calc(Usage.segments(base, endAt(base + proj.limit + 0.01), period))
-            .stage > stage0,
+        "한도선을 0.01 kWh 넘기면 단가 상승",
+        levelOf(
+            Bill.calc(
+                Usage.segments(base, endAt(base + proj.limit + 0.01), period),
+            ),
+        ) > 0,
         true,
     );
 }
 
 /*
- * "다음 단계까지 남은 양" 을 두 길로 구합니다. bill.headroom 은 곧바로 풀고,
- * 전망의 remain 은 Bill.calc 을 이분 탐색해 얻습니다. 화면은 마감된 달에서만
- * headroom 으로 물러서므로, 둘이 다르면 달이 끝나는 순간 숫자가 튑니다.
- *
- * 예전에는 둘이 서로 반대로 틀려 있었습니다. 기준값이 1000.9 인 달에서 실제로
- * 151.0 kWh 를 더 써야 단계가 오르는데 headroom 은 150.0(상한에 닿는 곳까지),
- * remain 은 151.9(소수 기준값을 정수 기준 한도에서 뺌)였습니다. 사용자의
- * 기준값은 늘 소수(4768.3 · 5138.1 · 5516.3)라 그 표에 소수를 넣어 둡니다.
- *
- * 값만이 아니라 뜻도 봅니다 — 그만큼 더 쓰면 단계가 오르고, 그 직전에는 그대로.
+ * "다음 단계까지 남은 양" 은 그만큼 더 쓰면 단가가 오르고, 그 직전에는 그대로인
+ * 양입니다. 사용자의 기준값은 늘 소수(4768.3 · 5138.1 · 5516.3)라 그 표에
+ * 소수를 넣어 둡니다 — 예전에는 소수 기준값에서 1 kWh 가까이 어긋났습니다.
  */
 for (const [label, key, b0, v, days] of [
     ["계절이 섞인 달 · 1단계", "2026-09", 5138.1, 5290, [2026, 7, 25, 12]],
@@ -560,41 +560,51 @@ for (const [label, key, b0, v, days] of [
         bill.stage,
         new Date(...days),
     );
-    const stageWith = (extra) =>
-        Bill.calc(
-            Usage.segments(b0, [{ id: "h", t: rs[0].t, v: v + extra }], per),
-        ).stage;
+    const levelWith = (extra) =>
+        levelOf(
+            Bill.calc(
+                Usage.segments(
+                    b0,
+                    [{ id: "h", t: rs[0].t, v: v + extra }],
+                    per,
+                ),
+            ),
+        );
     t(
-        `${label} — headroom 과 remain 이 같다`,
-        Math.abs(bill.headroom - pj.remain) < 1e-6,
-        true,
-    );
-    t(
-        `${label} — 그만큼 더 쓰면 다음 단계, 0.01 덜 쓰면 그대로`,
-        [stageWith(bill.headroom), stageWith(bill.headroom - 0.01)],
-        [bill.stage + 1, bill.stage],
+        `${label} — 남은 양만큼 더 쓰면 단가가 오르고, 0.01 덜 쓰면 그대로`,
+        [levelWith(pj.remain + 1e-6), levelWith(pj.remain - 0.01)],
+        [levelOf(bill) + 1, levelOf(bill)],
     );
 }
 
+/* 9월분(여름 17일 · 일반 14일)은 일반 구간이 먼저 넘습니다. 대표 구간(여름)만
+   보던 때는 200 kWh 에서 요금이 뛰는데도 "101 kWh 남았습니다" 라고 했습니다. */
+{
+    const per = Period.of("2026-09");
+    const at = new Date(2026, 7, 25, 12);
+    const rs = [{ id: "s", t: at.toISOString(), v: 199 }];
+    const bill = Bill.calc(Usage.segments(0, rs, per));
+    const pj = Outlook.project(0, rs, per, 1.0, 199, bill.stage, at);
+    t("9월분 199 kWh — 다음 단가까지 1 kWh", +pj.remain.toFixed(6), 1);
+    t("(여름 구간은 아직 1단계)", bill.stage, 0);
+}
+
 /* 사용량이 상한과 정확히 같으면 아직 그 단계입니다(200 kWh 는 1단계 요금).
-   예전 headroom 은 여기서 0 이 되어, 마감된 달 화면에 "1단계" 옆으로
-   "이미 2단계 구간입니다" 가 함께 떴습니다. */
-for (const [key, kwh] of [
-    ["2026-11", 200],
-    ["2026-08", 300],
-    ["2026-08", 450],
+   예전에는 여기서 남은 양이 0 이 되어 "1단계" 옆으로 "이미 2단계 구간입니다"
+   가 함께 떴습니다. */
+for (const [key, kwh, days] of [
+    ["2026-11", 200, [2026, 9, 20, 9]],
+    ["2026-08", 300, [2026, 6, 20, 9]],
+    ["2026-08", 450, [2026, 6, 20, 9]],
 ]) {
     const per = Period.of(key);
-    const bill = Bill.calc(
-        Usage.segments(
-            0,
-            [{ id: "c", t: new Date(per.end - 60000).toISOString(), v: kwh }],
-            per,
-        ),
-    );
+    const at = new Date(...days);
+    const rs = [{ id: "c", t: at.toISOString(), v: kwh }];
+    const bill = Bill.calc(Usage.segments(0, rs, per));
+    const pj = Outlook.project(0, rs, per, 1.0, kwh, bill.stage, at);
     t(
         `${Period.label(key)} ${kwh} kWh — 상한 정각이어도 남은 양은 1 kWh`,
-        bill.headroom,
+        +pj.remain.toFixed(6),
         1,
     );
 }
@@ -958,7 +968,10 @@ for (const [input, want] of [
     ["  5309.2  ", 5309.2],
     [".5", 0.5],
     ["0", 0],
-    ["5309.2.1", 5309.2], // 뒤쪽은 버립니다 — parseFloat 그대로
+    ["5309.2.1", null], // 앞부분만 읽으면 오타가 다른 값으로 저장됩니다
+    ["5150,2", null], // 맥 키보드에서 . 옆의 , 오타 — 예전엔 5150
+    ["5,150.2", null], // 예전엔 5
+    ["5309.", 5309],
     ["", null],
     ["abc", null],
     ["-5309.2", null], // 계량기는 거꾸로 가지 않습니다
@@ -966,6 +979,7 @@ for (const [input, want] of [
     ["Infinity", null], // 저장하면 null 이 되어 기록이 망가집니다
     ["-Infinity", null],
     ["1e400", null], // 넘쳐서 Infinity 가 됩니다
+    ["1" + "0".repeat(400), null], // 자릿수만으로도 Infinity 가 됩니다
     [null, null],
     [undefined, null],
 ]) {

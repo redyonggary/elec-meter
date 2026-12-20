@@ -367,33 +367,6 @@ export const Bill = {
            화면에는 하나만 보여야 하므로 사용량이 가장 많은 구간을 대표로 씁니다. */
         const main = detail.reduce((a, b) => (a.kwh >= b.kwh ? a : b));
 
-        /*
-         * 다음 단계가 시작되는 지침까지 계량기가 더 돌아야 하는 양(kWh).
-         *
-         * 청구 kWh 가 K 이면 대표 구간에는 K × (구간 일수 / 기간 일수) 가
-         * 들어가고, 그것이 상한을 넘는 첫 정수 K 에서 단계가 바뀝니다.
-         * 그 K 가 floor(상한 × 기간 일수 / 구간 일수) + 1 입니다. 거기서 지금
-         * 총량을 빼면 앞으로 쓸 수 있는 양이 나옵니다 — 끊기 전 값에서 빼므로
-         * 계량기 눈금 그대로의 차이입니다.
-         *
-         * 예전에는 "상한 − 구간 사용량" 이었습니다. 총 10 kWh 를 더 써도 대표
-         * 구간에는 일부만 들어가므로 실제보다 적게 말했고(2026년 9월분 39.7 ↔
-         * 72.4 kWh), 고친 뒤에도 "상한에 닿는 곳" 까지를 재서 사용량이 상한과
-         * 같은 달에 0 이 되었습니다 — 화면은 "1단계" 옆에 "이미 2단계 구간입니다"
-         * 를 띄웠습니다. 넘는 첫 kWh 까지를 재면 언제나 0 보다 큽니다.
-         *
-         * Outlook.project 의 remain 과 같은 값입니다. 그쪽은 Bill.calc 을 이분
-         * 탐색해 얻고 이쪽은 곧바로 풉니다 — 두 길이 같은 답을 내는지를
-         * test.mjs 가 지킵니다. 화면은 전망이 있으면 remain 을, 없으면(마감된 달)
-         * 이 값을 씁니다.
-         */
-        const headroom =
-            main.stage < this.TOP_STAGE
-                ? Math.floor((main.tier[main.stage] * totalDays) / main.days) +
-                  1 -
-                  rawTotal
-                : null;
-
         return {
             kwh,
             rawTotal,
@@ -413,7 +386,6 @@ export const Bill = {
             total, // 실제 청구금액 (전기요금 + TV수신료)
             stage: main.stage,
             mainSummer: main.summer, // 대표 구간이 어느 계절인지 — 화면 표시에 씁니다
-            headroom, // 다음 단계가 시작될 때까지 남은 양 (최고 단계면 null)
         };
     },
 };
@@ -424,9 +396,6 @@ export const Bill = {
  * "이 속도로 가면 언제 넘는가" 는 Bill.calc 을 사용 속도 축에서 이분 탐색해
  * 되묻습니다. 요금 규칙이 바뀌어도 이쪽은 손댈 것이 없다는 것이 이 방식의
  * 값어치입니다. 한 번에 수십 회 계산하지만 구간이 두어 개뿐이라 체감되지 않습니다.
- *
- * Bill.calc 의 headroom 은 같은 경계를 곧바로 풀어 냅니다. 두 길이 같은 답을
- * 내는지는 test.mjs 가 지킵니다 — 한쪽이 틀리면 다른 쪽과 갈라집니다.
  *
  * 모든 사용량은 "기준값(전월 지침)부터 계량기가 돈 양" 입니다. 화면의
  * 현재 사용량·그래프 실제선과 같은 자로 재야 한도선과 남은 양이 맞습니다.
@@ -450,8 +419,14 @@ export const Outlook = {
     maxRateForStage(base, readings, period, stage) {
         if (stage >= this.TOP_STAGE) return null;
 
-        const stageOf = (r) =>
-            Bill.calc(Usage.segments(base, readings, period, r)).stage;
+        const calcAt = (r) =>
+            Bill.calc(Usage.segments(base, readings, period, r));
+        const stageOf = (r) => calcAt(r).stage;
+        /* 계절이 걸친 달은 구간마다 상한이 달라, 대표 구간이 아닌 쪽이 먼저
+           넘기도 합니다(9월분은 일반 구간이 약 100 kWh 먼저). 단가는 어느
+           구간이든 넘는 순간 오르므로 구간 단계의 합이 늘기 전까지를 잽니다. */
+        const levelAt = (r) =>
+            calcAt(r).detail.reduce((a, d) => a + d.stage, 0);
 
         /*
          * 지금 멈춰도 이미 넘은 상태 — 0 을 돌려줍니다.
@@ -466,6 +441,7 @@ export const Outlook = {
          * 마치려면?") 그때는 참이 됩니다.
          */
         if (stageOf(0) > stage) return 0;
+        const now = levelAt(0);
 
         /*
          * 넘는 지점까지 넓혀 갑니다. 512 kW 로도 못 넘으면 남은 시간이 그만큼
@@ -476,12 +452,12 @@ export const Outlook = {
          */
         let lo = 0;
         let hi = 1;
-        while (hi < 1000 && stageOf(hi) <= stage) hi *= 2;
+        while (hi < 1000 && levelAt(hi) <= now) hi *= 2;
         if (hi >= 1000) return Infinity;
 
         for (let i = 0; i < this.BISECT; i++) {
             const mid = (lo + hi) / 2;
-            if (stageOf(mid) <= stage) lo = mid;
+            if (levelAt(mid) <= now) lo = mid;
             else hi = mid;
         }
         return lo;

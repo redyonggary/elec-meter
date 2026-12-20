@@ -85,16 +85,12 @@ const alerts = computed(() => {
         );
     }
 
-    /* 남은 양은 전망에서 가져옵니다. bill.headroom 은 마감된 달처럼 전망이
-       없을 때 쓰는 같은 값입니다(두 길로 구해 같은지 test.mjs 가 봅니다).
-
-       속도를 알면 "며칠 안에 닿는가" 로만 판단합니다. 이 속도로는 마감 전에
-       닿지 않는데 남은 kWh 가 작다는 이유로 경고하면, 하루 0.2 kWh 쓰는 달에
-       "16 kWh 남았습니다" 가 뜹니다. kWh 로 보는 것은 속도를 모를 때뿐입니다. */
-    const room = out ? out.remain : bill && bill.headroom;
-    const near = out
-        ? out.daysLeft != null && out.daysLeft <= CONFIG.headroomWarnDays
-        : room != null && room <= CONFIG.headroomWarnKwh;
+    /* 남은 양은 전망에서만 가져옵니다 — 전망이 없는 마감된 달에는 더 쓸 수
+       없으니 "남았습니다" 도 없습니다. "며칠 안에 닿는가" 로만 판단합니다.
+       남은 kWh 가 작다는 이유로 경고하면 하루 0.2 kWh 쓰는 달에도 뜹니다. */
+    const room = out?.remain;
+    const near =
+        out?.daysLeft != null && out.daysLeft <= CONFIG.headroomWarnDays;
     if (bill && room != null && near) {
         list.push(
             room <= 0

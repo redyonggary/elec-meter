@@ -128,11 +128,14 @@ export function parseTime(text) {
  *                         사용량이 음수가 됩니다. 되돌릴 방법도 없습니다.
  *   "-5309.2"             계량기는 음수를 가리키지 않습니다.
  *
- * 유한한 0 이상만 통과시키면 둘 다 여기서 걸립니다.
+ * 숫자 꼴(5309.2 · 5309 · .5)만 통과시키면 둘 다 여기서 걸립니다. 앞부분만
+ * 읽지도 않습니다 — 그러면 "5150,2"(쉼표 오타)가 5150, "5,150.2" 가 5 로 경고
+ * 없이 저장됩니다.
  */
 export function parseReading(text) {
-    const v = parseFloat(text);
-    return Number.isFinite(v) && v >= 0 ? v : null;
+    const s = String(text ?? "").trim();
+    const v = /^(\d+\.?\d*|\.\d+)$/.test(s) ? Number(s) : NaN;
+    return Number.isFinite(v) ? v : null; // 자릿수가 넘치면 Infinity 가 됩니다
 }
 
 /** 날짜칸("2026-08-23")과 시각칸을 합쳐 Date 로. 둘 중 하나라도 비면 null. */
