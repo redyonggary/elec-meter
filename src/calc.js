@@ -253,6 +253,22 @@ export const Bill = {
         );
     },
 
+    /**
+     * 다음에 단계가 오르는 구간 — 계절이 걸친 달은 대표 구간이 아닐 수 있습니다
+     * (9월분은 일반 구간이 먼저). 구간에는 청구 kWh × 일수 비율이 들어가므로
+     * 그 구간 상한을 넘는 첫 청구 kWh 가 가장 작은 구간입니다. 모두 최고 단계면 null.
+     */
+    nextStep(bill) {
+        let best = null;
+        for (const d of bill.detail) {
+            if (d.stage >= this.TOP_STAGE) continue;
+            const at =
+                Math.floor((d.tier[d.stage] * bill.totalDays) / d.days) + 1;
+            if (!best || at < best.at) best = { ...d, at };
+        }
+        return best;
+    },
+
     /** 사용량이 속하는 누진 단계 (0·1·2 — 화면에는 +1 해서 1~3단계로 보입니다) */
     stageOf(kwh, tier) {
         if (kwh <= tier[0]) return 0;

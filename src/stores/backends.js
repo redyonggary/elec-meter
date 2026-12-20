@@ -74,7 +74,7 @@ function fingerprint(text) {
     return `${(h >>> 0).toString(36)}-${text.length}`;
 }
 
-function parseOrNull(text) {
+export function parseOrNull(text) {
     try {
         return text ? JSON.parse(text) : null;
     } catch {
@@ -314,7 +314,7 @@ export const ServerStore = {
      * 저장합니다. 보내는 문서(data)에 서버 파일의 계보와 이 저장의 표식
      * (mark)을 적어 넣으므로, 부르는 쪽은 자기만 쓰는 사본을 넘겨야 합니다.
      */
-    async write(data, mark = uid()) {
+    async write(data, mark) {
         /* 파일을 새로 만드는 저장이면 새 계보를 엽니다. 표식은 파일이 없다고
            알았을 때(learn) 이미 비웠습니다. */
         const lineage = this.version === NO_FILE ? uid() : this.lineage;

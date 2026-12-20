@@ -42,6 +42,7 @@ import {
     LocalStore,
     NO_FILE,
     ServerStore,
+    parseOrNull,
 } from "./backends.js";
 import { uid } from "../util.js";
 
@@ -51,19 +52,6 @@ import { uid } from "../util.js";
  */
 const copyOf = (doc) => JSON.parse(JSON.stringify(doc));
 
-function parseOrNull(text) {
-    try {
-        return text ? JSON.parse(text) : null;
-    } catch {
-        return null;
-    }
-}
-
-/**
- * 두 문서의 기록과 기준값이 같은지 견줄 글자열. 기록 순서와 빈 달은
- * 따지지 않습니다 — 합친 결과는 시각 순으로 늘어서고 빈 달이 빠지므로,
- * 그것까지 견주면 바뀐 것이 없는데도 바뀐 것으로 읽습니다.
- */
 /** 문서에 든 기록 id 모두 */
 const idsOf = (doc) =>
     new Set(
@@ -72,6 +60,11 @@ const idsOf = (doc) =>
         ),
     );
 
+/**
+ * 두 문서의 기록과 기준값이 같은지 견줄 글자열. 기록 순서와 빈 달은
+ * 따지지 않습니다 — 합친 결과는 시각 순으로 늘어서고 빈 달이 빠지므로,
+ * 그것까지 견주면 바뀐 것이 없는데도 바뀐 것으로 읽습니다.
+ */
 const shapeOf = (doc) =>
     JSON.stringify(
         Object.entries(doc?.months ?? {})
@@ -299,15 +292,6 @@ export const Persist = {
         return this.adopt(folder, local);
     },
 
-    /**
-     * 파일과 브라우저 사본을 하나로 정리합니다.
-     *
-     * 둘 다 있으면 서버와 마지막으로 맞춘 판과 견주어 합칩니다. 이 기기에서
-     * 넣은 것은 살리고, 다른 기기에서 지운 것은 되살리지 않습니다. 둘 다
-     * 바꾼 기준값은 최근에 저장된 쪽을 따릅니다. 합친 결과가 파일과 다르면
-     * 곧바로 파일에도 반영합니다 — 안 그러면 브라우저에만 있던 기록이 계속
-     * 파일 밖에 남습니다.
-     */
     /** 사본과 함께 남겨 둔 "서버와 맞춘 기억" 을 되살립니다. */
     _recall({ text, synced, removed, pending }) {
         this._seen = text;
@@ -335,6 +319,15 @@ export const Persist = {
         for (const id of ids) this.removed.add(id);
     },
 
+    /**
+     * 파일과 브라우저 사본을 하나로 정리합니다.
+     *
+     * 둘 다 있으면 서버와 마지막으로 맞춘 판과 견주어 합칩니다. 이 기기에서
+     * 넣은 것은 살리고, 다른 기기에서 지운 것은 되살리지 않습니다. 둘 다
+     * 바꾼 기준값은 최근에 저장된 쪽을 따릅니다. 합친 결과가 파일과 다르면
+     * 곧바로 파일에도 반영합니다 — 안 그러면 브라우저에만 있던 기록이 계속
+     * 파일 밖에 남습니다.
+     */
     adopt(folder, local) {
         const hasFolder = !!folder?.months;
         const hasLocal = !!local?.months;
@@ -658,7 +651,7 @@ export const Persist = {
             this.notify(okMsg, false);
         } catch (e) {
             if (e instanceof ConflictError && this.onConflict) {
-                return this._resolveConflict(e, okMsg, failMsg);
+                return this._resolveConflict(e, failMsg);
             }
             this.lastError = failMsg;
             this.notify(failMsg, true);
@@ -673,7 +666,7 @@ export const Persist = {
      * 남습니다 — 같은 브라우저의 다른 탭이 사본을 덮어쓰고, iOS 가 그 탭을
      * 버리면 사라집니다. 그래도 어긋나면 브라우저 사본을 남기고 알립니다.
      */
-    async _resolveConflict(conflict, okMsg, failMsg, tries = 1) {
+    async _resolveConflict(conflict, failMsg, tries = 1) {
         ServerStore.learn(conflict.version, conflict.doc);
         const merged = await this.onConflict(conflict.doc);
         if (!merged) {
@@ -709,7 +702,7 @@ export const Persist = {
             if (!(e instanceof ConflictError)) {
                 this.lastError = failMsg;
             } else if (tries < CONFLICT_TRIES) {
-                return this._resolveConflict(e, okMsg, failMsg, tries + 1);
+                return this._resolveConflict(e, failMsg, tries + 1);
             } else {
                 this.lastError =
                     "다른 창과 동시에 저장되어 반영하지 못했습니다. 새로고침해 주세요.";

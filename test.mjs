@@ -629,6 +629,9 @@ for (const [label, key, b0, v, days] of [
     const pj = Outlook.project(0, rs, per, 1.0, 199, bill.stage, at);
     t("9월분 199 kWh — 다음 단가까지 1 kWh", +pj.remain.toFixed(6), 1);
     t("(여름 구간은 아직 1단계)", bill.stage, 0);
+    const step = Bill.nextStep(bill);
+    t("먼저 오르는 것은 일반 구간이다", [step.summer, step.stage], [false, 0]);
+    t("그 구간이 오르는 청구 kWh 가 전망의 한도와 맞는다", step.at, 199 + 1);
 }
 
 /* 사용량이 상한과 정확히 같으면 아직 그 단계입니다(200 kWh 는 1단계 요금).

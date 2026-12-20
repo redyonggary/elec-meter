@@ -19,7 +19,7 @@ import {
     unlinkSync,
     writeFileSync,
 } from "node:fs";
-import { open, readFile, rename } from "node:fs/promises";
+import { open, readFile, rename, rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -149,12 +149,17 @@ async function saveAtomic(target, text) {
     const tmp = `${target}.${process.pid}.tmp`;
     const fh = await open(tmp, "w");
     try {
-        await fh.writeFile(text, "utf8");
-        await fh.sync();
-    } finally {
-        await fh.close();
+        try {
+            await fh.writeFile(text, "utf8");
+            await fh.sync();
+        } finally {
+            await fh.close();
+        }
+        await rename(tmp, target);
+    } catch (e) {
+        await rm(tmp, { force: true }).catch(() => {}); // 쓰다 만 임시 파일을 남기지 않습니다
+        throw e;
     }
-    await rename(tmp, target);
 }
 
 /**

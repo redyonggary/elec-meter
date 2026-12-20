@@ -11,7 +11,7 @@
  */
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { fmt, HOUR_MS } from "../util.js";
-import { Season } from "../calc.js";
+import { Bill, Season } from "../calc.js";
 
 const props = defineProps({ view: { type: Object, required: true } });
 
@@ -60,6 +60,7 @@ const chart = computed(() => {
        마감이 코앞이라 넘을 수 없을 때는 비어 있어 선을 긋지 않습니다.
        0 일 수는 있으므로(지금 멈춰도 넘는 상태) 참·거짓이 아니라 null 로 봅니다. */
     const limit = out ? out.limit : null;
+    const step = Bill.nextStep(bill);
 
     const t0 = period.start.getTime();
     const t1 = period.end.getTime();
@@ -108,12 +109,18 @@ const chart = computed(() => {
         })),
         /* 라벨은 그 단계로 마칠 수 있는 가장 큰 청구 kWh 입니다. 선의 높이는
            넘기 직전(200.99…)이라 반올림하면 "201 kWh" 가 되는데, 201 kWh 는
-           이미 다음 단계입니다. 꼬리말의 상한(200)과도 어긋났습니다. */
+           이미 다음 단계입니다. 꼬리말의 상한(200)과도 어긋났습니다.
+           계절이 걸친 달은 먼저 오르는 구간을 적습니다 — 9월분은 대표(하계)가
+           아니라 일반 구간이 먼저 넘습니다. */
         limit:
-            limit != null
+            limit != null && step
                 ? {
                       y: y(limit),
-                      label: `${bill.stage + 1}단계 상한 ${Math.floor(limit)} kWh`,
+                      label:
+                          (bill.mixed
+                              ? `${Season.label(step.summer)} 구간 `
+                              : "") +
+                          `${step.stage + 1}단계 상한 ${Math.floor(limit)} kWh`,
                   }
                 : null,
         nowX: now >= period.start && now <= period.end ? x(now) : null,
