@@ -264,7 +264,7 @@ export const Persist = {
                     return this._fromFile(data);
                 }
             } catch {
-                this.lastError = "파일을 읽지 못했습니다.";
+                this.lastError = "파일을 읽지 못해 연결을 풀었습니다.";
             }
         } else if (perm === "prompt") {
             this.needsPermission = true; // 권한 재요청은 사용자 클릭이 있어야 가능
@@ -526,7 +526,15 @@ export const Persist = {
     /** 현재 쓰고 있는 백엔드에서 다시 읽어옵니다. 권한을 새로 받은 직후 등. */
     async reload() {
         try {
-            if (FileStore.handle) return this._fromFile(await FileStore.read());
+            if (FileStore.handle) {
+                const data = await FileStore.read().catch((e) => {
+                    this.needsPermission = false; // 연결이 풀렸으니 다시 물을 것도 없습니다
+                    this.lastError = "파일을 읽지 못해 연결을 풀었습니다.";
+                    throw e;
+                });
+                this._becomeFile(); // 권한을 다시 받은 뒤라면 여기서야 파일 모드입니다
+                return this._fromFile(data);
+            }
             if (ServerStore.available) {
                 const before = ServerStore.version;
                 const fresh = await ServerStore.read();
@@ -736,15 +744,23 @@ export const Persist = {
             this.unsupportedAlert();
             return null;
         }
+        const before = FileStore.handle; // 못 읽으면 쓰던 파일로 돌아갑니다
         try {
             const handle = await FileStore.pick();
             if (!handle) {
                 alert("쓰기 권한이 없어 자동 저장을 할 수 없습니다.");
                 return null;
             }
-            this._becomeFile();
-            return this._fromFile(await FileStore.read());
         } catch {
+            return null; // 고르다 그만둠
+        }
+        try {
+            const data = await FileStore.read(); // 읽은 뒤에야 파일 모드로
+            this._becomeFile();
+            return this._fromFile(data);
+        } catch {
+            if (before) await FileStore.attach(before).catch(() => {});
+            alert("이 파일은 JSON 으로 읽을 수 없어 연결하지 않았습니다.");
             return null;
         }
     },
@@ -771,9 +787,7 @@ export const Persist = {
      */
     async regrant() {
         try {
-            if (!(await FileStore.regrant())) return false;
-            this._becomeFile();
-            return true;
+            return await FileStore.regrant(); // 파일 모드는 읽은 뒤에(reload)
         } catch {
             return false;
         }

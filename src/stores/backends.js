@@ -385,8 +385,16 @@ export const FileStore = {
 
     async read() {
         if (!this.handle) return null;
-        const txt = await (await this.handle.getFile()).text();
-        return txt.trim() ? JSON.parse(txt) : { months: {} };
+        try {
+            const txt = await (await this.handle.getFile()).text();
+            return txt.trim() ? JSON.parse(txt) : { months: {} };
+        } catch (e) {
+            /* 읽지 못한 파일을 저장할 곳으로 두면 다음 입력이 그 파일을 덮어씁니다.
+               연결도 풀어 둡니다 — 남겨 두면 열 때마다 권한만 다시 묻습니다. */
+            this.handle = null;
+            IDB.set("fileHandle", null).catch(() => {});
+            throw e;
+        }
     },
 
     async write(data) {

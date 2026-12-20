@@ -9,7 +9,7 @@
  * number 는 전체 선택(select)이 안 되고 화살표 스피너가 붙는데,
  * 폰에서는 스피너가 거추장스럽고 키패드도 이쪽이 낫습니다.
  */
-import { computed, onMounted, ref, watch } from "vue";
+import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import { fmt, parseReading, parseTime, toDate } from "../util.js";
 import { Analyze, Period } from "../calc.js";
 import { useMeterStore } from "../stores/meter.js";
@@ -112,15 +112,36 @@ function onEdit() {
     guessed.value = false;
 }
 
-function setNow() {
+/* 앱이 채운 시각. 칸이 아직 이 값이면 사용자는 "지금" 을 뜻합니다 —
+   탭을 열어 둔 채 몇 시간 뒤에 넣어도 연 시각으로 기록되지 않게 합니다. */
+let stamped = {};
+function stampNow() {
     const now = new Date();
     date.value = fmt.dateInput(now);
     time.value = fmt.timeInput(now);
+    stamped = { date: date.value, time: time.value };
+    return now;
+}
+const isStamped = () =>
+    date.value === stamped.date && time.value === stamped.time;
+
+function setNow() {
+    const now = stampNow();
     /* 「지금 시각」 은 다시 시작하겠다는 뜻이므로 고쳐 둔 값도 새로 채웁니다 */
     touched.value = false;
     prefill(now);
 }
-onMounted(setNow);
+
+function onVisible() {
+    if (document.visibilityState !== "visible" || !isStamped()) return;
+    const now = stampNow();
+    if (!touched.value) prefill(now);
+}
+onMounted(() => {
+    setNow();
+    document.addEventListener("visibilitychange", onVisible);
+});
+onUnmounted(() => document.removeEventListener("visibilitychange", onVisible));
 
 /* 기록이 늘거나 달을 옮기면 채운 값도 따라갑니다.
    기준은 칸에 적힌 시각입니다 — 지금 시각으로 잡으면 사용자가 적어 둔
@@ -215,6 +236,8 @@ function confirmAdd(at, v) {
 }
 
 function add() {
+    /* 화면이 내내 보였으면(데스크톱) 다시 보일 일이 없습니다 — 넣는 순간에 맞춥니다 */
+    if (isStamped()) stampNow();
     const at = toDate(date.value, time.value);
     const v = parseReading(value.value);
 

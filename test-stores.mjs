@@ -163,7 +163,7 @@ globalThis.fetch = async (url, opts = {}) => {
 const { createPinia, setActivePinia } = await import("pinia");
 const { Persist } = await import("./src/stores/persist.js");
 const { useMeterStore } = await import("./src/stores/meter.js");
-const { ServerStore } = await import("./src/stores/backends.js");
+const { ServerStore, FileStore } = await import("./src/stores/backends.js");
 
 const rec = (id, day, v) => ({
     id,
@@ -1525,6 +1525,71 @@ group("빈 달은 파일에 쌓이지 않는가");
         "2027-05" in server.doc.months,
         false,
     );
+}
+
+/* ---------------------------------------------------------------- 불러오기 */
+group("엉뚱한 파일을 불러와도 기록을 지우지 않는가");
+{
+    ls.clear();
+    server.set(sept(rec("a", 20, 110), rec("b", 21, 120)));
+    const store = await freshWindow();
+    const puts = server.puts;
+    store.replace({ name: "elec-meter", version: "3.0.0" }); // package.json 같은 것
+    store.replace({});
+    await settle();
+    t("기록 파일이 아니면 화면 기록이 그대로다", ids(store), ["a", "b"]);
+    t("서버에 아무것도 보내지 않는다", server.puts, puts);
+    t("기록 파일이 아니라고 알린다", store.flash.error, true);
+}
+{
+    /* 서버 파일이 깨져 읽기 전용인 창에 백업을 끌어 놓으면 화면만 바뀌고
+       그 뒤 입력은 어디에도 저장되지 않습니다 */
+    ls.clear();
+    server.set(sept(rec("a", 20, 110)));
+    server.corrupt = true;
+    const store = await freshWindow();
+    store.replace(sept(rec("a", 20, 110), rec("b", 21, 120)));
+    t("저장할 수 없는 창은 불러오지 않는다", ids(store).includes("b"), false);
+    t("그 까닭을 알린다", store.flash.error, true);
+    server.corrupt = false;
+}
+
+/* ---------------------------------------------------------------- 연결 파일 */
+group("읽지 못한 파일을 저장할 곳으로 삼지 않는가");
+{
+    /* 고른 파일이 JSON 이 아니면(손으로 고치다 쉼표 하나) 그 파일에 다음
+       입력을 덮어써 손으로 넣은 것이 사라졌습니다 */
+    let written = null;
+    const broken = {
+        name: "elec-data.json",
+        getFile: async () => ({ text: async () => '{"months": {,}' }),
+        createWritable: async () => ({
+            write: async (x) => (written = x),
+            close: async () => {},
+        }),
+    };
+    ls.clear();
+    server.set(sept(rec("a", 20, 110)));
+    const store = await freshWindow();
+    const supported = FileStore.supported;
+    const pick = FileStore.pick;
+    FileStore.supported = true;
+    FileStore.pick = async () => {
+        await FileStore.attach(broken);
+        return broken;
+    };
+    try {
+        await store.openFile();
+        t("읽지 못한 파일은 연결하지 않는다", FileStore.handle, null);
+        store.addReading(new Date(2026, 7, 24, 12), 140);
+        await settle();
+        t("그 파일에 쓰지 않는다", written, null);
+        t("입력은 쓰던 곳(서버)으로 간다", fileHasValue(140), true);
+    } finally {
+        FileStore.supported = supported;
+        FileStore.pick = pick;
+        FileStore.handle = null;
+    }
 }
 
 /* ---------------------------------------------------------------- 같은 브라우저 탭 둘 */

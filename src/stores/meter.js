@@ -197,13 +197,24 @@ export const useMeterStore = defineStore("meter", () => {
      * 되어, 그 뒤 입력이 화면에만 남고 저장되지 않습니다.
      */
     function replace(loaded) {
+        const refuse = (text) => {
+            flash.value = { text, error: true, at: Date.now() };
+        };
+        /* migrate 는 months 가 없는 것을 빈 문서로 바꿉니다. 엉뚱한 JSON 하나로
+           모든 기기의 기록이 지워집니다. */
+        if (!loaded?.months || typeof loaded.months !== "object") {
+            return refuse("기록 파일이 아니라 불러오지 않았습니다.");
+        }
         if (migrate(loaded).tooNew) {
-            flash.value = {
-                text: "더 새 버전의 앱이 만든 파일이라 불러오지 않았습니다.",
-                error: true,
-                at: Date.now(),
-            };
-            return;
+            return refuse(
+                "더 새 버전의 앱이 만든 파일이라 불러오지 않았습니다.",
+            );
+        }
+        /* 저장이 막힌 창에서 불러오면 화면만 바뀌고 그 뒤 입력이 모두 버려집니다 */
+        if (Persist.tooNew || Persist.brokenFile) {
+            return refuse(
+                "지금은 저장할 수 없어 불러오지 않았습니다. 백업은 서버의 data 폴더에서 되돌려 주세요.",
+            );
         }
         Persist.forget();
         load(loaded);
