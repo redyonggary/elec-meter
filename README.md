@@ -474,6 +474,7 @@ scripts/
     bundle-single.mjs       dist → elec-meter.html (단일 파일)
     check-imports.mjs       import 누락 검사 (test·build 앞단)
     tiny-test.mjs           검사 네 벌이 함께 쓰는 작은 검사 도구
+    rate-check.mjs          요금을 바꾼 뒤 — 검사 실패를 요금 탓 / 버그 의심으로 판정
 index.html                  Vite 진입점
 vite.config.mjs             빌드 설정 · 개발 서버에 저장 API 를 붙임
 src/
@@ -498,6 +499,9 @@ test.mjs                    회귀 테스트 (순수 계산)
 test-data-api.mjs           회귀 테스트 (저장 API)
 test-server.mjs             회귀 테스트 (서버 — 이름 확인·리다이렉트·헤더)
 test-stores.mjs             회귀 테스트 (저장 계층 — 충돌·묵은 사본 합치기)
+AGENTS.md                   이어서 일하는 에이전트 규칙 (Claude Code · Hermes 공통)
+CLAUDE.md                   Claude Code 가 자동으로 읽음 — AGENTS.md 로 안내
+인수인계/                   프로젝트 소개 · 작업 기록 · 현재 상태 · 할 일 · 요금 변경 절차 · 위험
 .prettierrc.json            코드 서식 (들여쓰기 4칸)
 .gitignore                  올리지 않을 것 — 기록 · 빌드 결과 · 의존성
 .dockerignore               이미지에 넣지 않을 것 (주석은 반드시 줄을 따로)
@@ -561,13 +565,16 @@ data/
 단가나 제도가 바뀌면 `src/config.js` 만 고치면 화면 설명까지 함께 바뀝니다.
 `ratesAsOf` 도 함께 고치세요 — 이 날짜가 오래되면 꼬리말에서 확인하라고 알려줍니다.
 
-고친 뒤에는 계산이 깨지지 않았는지 확인하세요.
+고친 뒤에는 판정 스크립트를 돌리세요.
 
 ```bash
-npm test
+node scripts/rate-check.mjs
 ```
 
-단가를 의도적으로 바꿨다면 `test.mjs` 의 "요금 계산" 절에 적힌 기대값도 함께 고쳐야 합니다.
+검사 네 벌을 모두 돌리고, 실패를 "요금 때문에 예상된 실패"(원 금액만 다른 검사)와
+"버그 의심"(그 밖의 모든 실패)으로 나눕니다. 끝 줄이 `판정: 버그 의심 없음` 이면 정상입니다.
+금액 검사의 기대값(실제 고지서 대조 포함)을 새 단가에 맞출지는 그다음에 정합니다 —
+자세한 절차는 `인수인계/5-요금변경절차.md` 에 있습니다.
 
 ## 테스트
 

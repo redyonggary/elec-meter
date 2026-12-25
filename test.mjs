@@ -208,7 +208,8 @@ for (const [key, segs, kwh, total] of [
     t(
         "부동소수 찌꺼기가 1원을 깎지 않는다 (127 kWh)",
         bf.energyFee,
-        127 * CONFIG.unitRate[0],
+        // 고지서처럼 원 미만은 버립니다 — 단가에 소수가 있으면 127 × 단가도 소수입니다
+        Math.floor(Math.round(127 * CONFIG.unitRate[0] * 1e9) / 1e9),
     );
 }
 
