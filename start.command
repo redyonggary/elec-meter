@@ -16,8 +16,9 @@ set -u
 cd "$(dirname "$0")" || exit 1
 
 # 접속 주소. 맥에서도 폰에서도 이것 하나입니다 — 인증서가 도메인에만
-# 발급되므로 127.0.0.1 로는 https 를 쓸 수 없습니다.
-URL="https://my-mac.tailnet-name.ts.net/"
+# 발급되므로 127.0.0.1 로는 https 를 쓸 수 없습니다. 값은 .env 에 있습니다.
+[ -f .env ] && . ./.env
+URL="${PUBLIC_URL:-}"
 
 # 컨테이너가 준비됐는지 확인할 때 쓰는 곳. 리다이렉트되지 않는 경로라야
 # 합니다 — 앱 화면은 http 로 두드리면 302 를 돌려줍니다.
@@ -30,6 +31,9 @@ die() {
     read -r -p "엔터를 누르면 닫힙니다..." _
     exit 1
 }
+
+[ -n "$URL" ] ||
+    die ".env 에 PUBLIC_URL 이 없습니다. .env.example 을 .env 로 복사해 채워 주세요."
 
 command -v docker >/dev/null 2>&1 ||
     die "docker 를 찾을 수 없습니다. Docker Desktop 을 설치해 주세요."

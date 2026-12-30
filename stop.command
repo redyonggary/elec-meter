@@ -39,6 +39,12 @@ finish() {
     exit 0
 }
 
+# .env 가 없으면 docker compose 가 아무것도 못 읽어, 켜져 있어도 "꺼져 있다" 고
+# 잘못 말하게 됩니다.
+[ -f .env ] && . ./.env
+[ -n "${PUBLIC_URL:-}" ] && [ -n "${ALLOW_DEVICES:-}" ] ||
+    die ".env 가 없거나 비어 있습니다. .env.example 을 .env 로 복사해 채워 주세요. ALLOW_DEVICES 는 따옴표로 감싸야 합니다."
+
 command -v docker >/dev/null 2>&1 ||
     die "docker 를 찾을 수 없습니다. Docker Desktop 을 설치해 주세요."
 
@@ -66,6 +72,6 @@ docker compose down || die "컨테이너를 멈추지 못했습니다."
 
 echo
 echo "껐습니다."
-echo "  https://my-mac.tailnet-name.ts.net 은 이제 연결되지 않습니다."
+echo "  $PUBLIC_URL 은 이제 연결되지 않습니다."
 echo "  다시 켜려면 start.command 를 더블클릭하세요."
 pause

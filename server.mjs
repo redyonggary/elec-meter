@@ -27,7 +27,7 @@
  *
  *   안쪽 겹이 이 파일입니다. 위의 443 을 지나온 요청은 전부 127.0.0.1 에서
  *   오는 것처럼 보이므로, 어느 기기였는지는 Tailscale 이 붙여 주는
- *   x-forwarded-for 로만 알 수 있습니다. 그 주소가 compose.yaml 의
+ *   x-forwarded-for 로만 알 수 있습니다. 그 주소가 .env 의
  *   ALLOW_DEVICES 에 있는지 봅니다.
  *
  * 사용법
@@ -55,7 +55,7 @@ const PORT = Number(process.env.PORT ?? 4173);
 const DIST = join(ROOT, "dist");
 
 /*
- * http 로 직접 들어온 접속을 돌려보낼 곳. compose.yaml 이 정합니다.
+ * http 로 직접 들어온 접속을 돌려보낼 곳. 값은 .env 에 있고 compose.yaml 이 넘겨줍니다.
  *
  * 비워 두면 리다이렉트하지 않습니다 — 도커 없이 `node server.mjs` 로 띄우거나
  * 개발 중일 때는 돌려보낼 https 주소가 아예 없기 때문입니다.
@@ -161,7 +161,7 @@ function hostAllowed(req) {
 /* ---------------------------------------------------------------- 아는 기기만 */
 
 /**
- * 들여보낼 기기들의 Tailscale 주소. compose.yaml 이 정합니다.
+ * 들여보낼 기기들의 Tailscale 주소. 값은 .env 에 있고 compose.yaml 이 넘겨줍니다.
  *
  * tailnet 에 있는 기기는 이미 전부 내 계정 것이라, 이 목록이 막는 것은
  * 남이 아니라 "안 쓰기로 한 내 기기" 입니다. 시험 삼아 붙여 본 아이패드나
@@ -203,7 +203,7 @@ function deviceOf(req) {
  *
  * 두 경우는 그냥 통과시킵니다.
  *   * 목록이 비어 있을 때 — 개발 중이거나 도커 없이 띄운 것입니다.
- *     환경변수를 잘못 지웠을 때 잠기는 것보다 열리는 쪽이 낫습니다.
+ *     도커로 띄울 때는 비어 있으면 compose.yaml 이 먼저 멈춥니다.
  *   * 주소가 없을 때(null) — 프록시를 거치지 않았다는 뜻이고, ports 에
  *     127.0.0.1 만 있으므로 이 컴퓨터 안에서 온 것뿐입니다.
  *     도커의 healthcheck 가 여기로 들어옵니다.

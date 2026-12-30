@@ -56,15 +56,10 @@ services:
             # 맥에서도 이 주소로 엽니다 — 트래픽은 집 밖으로 나가지 않고
             # 자기 Tailscale 인터페이스를 거쳐 루프백으로 돌아옵니다.
             #
-            # 이 값을 비우면 리다이렉트가 통째로 꺼집니다.
-            PUBLIC_URL: https://my-mac.tailnet-name.ts.net
+            # 값은 .env 에 있습니다 (.env.example 참고). 비어 있으면 띄우지 않습니다.
+            PUBLIC_URL: ${PUBLIC_URL:?.env 에 PUBLIC_URL 을 적어 주세요}
 
-            # 들여보낼 기기의 Tailscale 주소. 아래 값이 어느 기기인지:
-            #
-            #   맥    macOS  100.64.0.1   fd7a:115c:a1e0::1
-            #   폰    iOS    100.64.0.2  fd7a:115c:a1e0::2
-            #
-            # 일부러 뺀 것: 안 쓰는 기기
+            # 들여보낼 기기의 Tailscale 주소. 값은 .env 에 있습니다.
             #
             # 기기당 IPv4·IPv6 둘을 다 적습니다. 지금은 MagicDNS 가 AAAA 를
             # 주지 않아 IPv4 로만 들어오지만, 그것이 바뀌는 날 이유를 모른 채
@@ -73,14 +68,12 @@ services:
             # 폰의 Tailscale 을 지웠다 다시 깔면 주소가 바뀝니다. 그때는
             # 폰에서도 페이지가 열리지 않습니다 — 화면으로는 알려 주지 않으니
             # docker compose logs 에서 "들여보내지 않음" 줄을 찾아 그 주소를
-            # 여기 넣고 npm run up 하면 됩니다. 주소는 이 맥 것이면
+            # .env 에 넣고 npm run up 하면 됩니다. 주소는 이 맥 것이면
             # `tailscale ip`, 다른 기기 것이면 README 의 "기기가 바뀌면" 참고.
             #
-            # 이 값을 비우면 기기를 가리지 않습니다 — 잘못 지웠을 때 잠기는
-            # 것보다 열리는 쪽이 낫다고 보았습니다.
-            ALLOW_DEVICES: >-
-                100.64.0.1 fd7a:115c:a1e0::1
-                100.64.0.2 fd7a:115c:a1e0::2
+            # 서버는 이 값이 비면 기기를 가리지 않습니다. .env 를 빠뜨렸을 때
+            # 조용히 열리지 않도록, 비어 있으면 여기서 멈춥니다.
+            ALLOW_DEVICES: ${ALLOW_DEVICES:?.env 에 ALLOW_DEVICES 를 적어 주세요}
 
         # 앱이 살아 있는지 도커가 주기적으로 확인합니다.
         # 살아 있는지는 __ping 하나로 충분합니다. 이미지에 wget 이 들어 있어
