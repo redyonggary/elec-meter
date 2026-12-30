@@ -46,6 +46,7 @@ scripts/tiny-test.mjs
 *.command
 
 README.md
+docs/
 .prettierrc.json
 .prettierignore
 .gitignore
